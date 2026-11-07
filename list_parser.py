@@ -115,6 +115,10 @@ Quantity rules — read carefully:
   quantity = 1, unit = "", notes must include the weight e.g. "1.5 lbs"
   Example: "1.5 lbs pork tenderloin" -> quantity: 1, unit: "", notes: "1.5 lbs"
   Example: "2 lbs ground beef" -> quantity: 1, unit: "", notes: "2 lbs"
+  If the line counts pieces instead of giving a weight, keep the count and add
+  your estimate of the TOTAL weight in lbs to notes, weight last:
+  Example: "2 boneless skinless chicken breasts" -> quantity: 1, unit: "", notes: "boneless skinless, 2 pieces, ~1.5 lbs"
+  Example: "8 chicken thighs" -> quantity: 1, unit: "", notes: "8 pieces, ~2.5 lbs"
 - For items sold by VOLUME (milk, broth, juice, olive oil):
   quantity = the number of containers, unit = the container size
   Example: "1 gallon whole milk" -> quantity: 1, unit: "gallon"

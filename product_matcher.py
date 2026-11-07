@@ -755,6 +755,8 @@ import re as _re
 # Conversion table: everything to ounces
 _TO_OZ = {
     "oz":    1.0,
+    "ounce": 1.0,
+    "ounces":1.0,
     "fl oz": 1.0,
     "floz":  1.0,
     "fl":    1.0,
@@ -770,6 +772,8 @@ _TO_OZ = {
     "l":     33.814,
     "liter": 33.814,
     "litre": 33.814,
+    "liters":33.814,
+    "litres":33.814,
 }
 
 
@@ -784,6 +788,7 @@ def parse_size_to_oz(size_str: str) -> float | None:
         "6 oz"        ->  6.0
         "1.5 lbs"     -> 24.0
         "750 ml"      -> 25.36
+        "16 ounces"   -> 16.0
         "12 ct"       -> None
         "1 each"      -> None
     """
@@ -802,7 +807,7 @@ def parse_size_to_oz(size_str: str) -> float | None:
     # Simple "number unit"
     simple = _re.search(
         r"(\d+(?:\.\d+)?)\s*"
-        r"(fl\s*oz|floz|lbs?|pounds?|kg|grams?|g|ml|liters?|litres?|l\b|oz)",
+        r"(fl\s*oz|floz|lbs?|pounds?|kg|grams?|g\b|ml|liters?|litres?|l\b|ounces?|oz)",
         s
     )
     if simple:
@@ -874,17 +879,69 @@ def coverage_quantity(item: dict, product: dict) -> int | None:
     total, so dividing by the product size collapsed 2 cans to
     ceil(15 / 15.5) = 1. Same for "4 salmon portions ~6 oz each". Anything
     the parser counted (quantity > 1) is therefore left alone.
+
+    Except when the unit is a measure, not a container: "1.5 lb baby potatoes"
+    sometimes parses to quantity 1.5, unit "lb" — that 1.5 is pounds, and
+    treating it as a package count bought 2 bags. Weight units are converted
+    and covered like notes are; kitchen measures (cup/tbsp/tsp) only convert
+    against a fluid-ounce product and otherwise mean one package.
+
+    Reads `requested_quantity` (the parser's number) over `quantity`, which
+    the matcher has already pack-adjusted for the original match.
     """
+    import math
+    if not product:
+        return None
     try:
-        parsed_qty = float(item.get("quantity", 1) or 1)
+        parsed_qty = float(item.get("requested_quantity", item.get("quantity", 1)) or 1)
     except (TypeError, ValueError):
         parsed_qty = 1.0
-    if parsed_qty > 1:
-        return None
     notes = (item.get("notes") or "").strip()
-    if not notes or not product:
-        return None
-    return suggested_quantity(notes, product)
+    if parsed_qty <= 1 and notes:
+        smart = suggested_quantity(notes, product)
+        if smart is not None:
+            return smart
+
+    unit = (item.get("unit") or "").strip().lower().rstrip(".")
+    size = product.get("size", "")
+    if unit in _WEIGHT_UNITS:
+        product_oz = parse_size_to_oz(size)
+        if not product_oz:
+            return None
+        return max(1, math.ceil(round(parsed_qty * _TO_OZ[unit] / product_oz, 6)))
+    if unit in _KITCHEN_FL_OZ:
+        product_oz = parse_size_to_oz(size)
+        if product_oz and "fl" in size.lower():
+            return max(1, math.ceil(round(parsed_qty * _KITCHEN_FL_OZ[unit] / product_oz, 6)))
+        return 1
+    return None
+
+
+# Item units that are an amount of food, not a number of containers.
+_WEIGHT_UNITS = {"oz", "ounce", "ounces", "lb", "lbs", "pound", "pounds",
+                 "g", "gram", "grams", "kg"}
+_KITCHEN_FL_OZ = {"cup": 8.0, "cups": 8.0,
+                  "tbsp": 0.5, "tablespoon": 0.5, "tablespoons": 0.5,
+                  "tsp": 1 / 6, "teaspoon": 1 / 6, "teaspoons": 1 / 6}
+
+
+def default_quantity(item: dict, product: dict) -> float:
+    """The cart quantity to propose for `item` matched to `product`.
+
+    Recomputed from the parser's quantity for whichever product is current —
+    `item["quantity"]` is pack-adjusted for the ORIGINAL match, so reusing it
+    after a swap carried "Zucchini Tray, 3 ct" -> 1 over to loose zucchini.
+    """
+    try:
+        requested = float(item.get("requested_quantity", item.get("quantity", 1)) or 1)
+    except (TypeError, ValueError):
+        requested = 1.0
+    if not product:
+        return max(1.0, requested)
+    smart = coverage_quantity(item, product)
+    if smart is not None:
+        return float(smart)
+    return max(1.0, float(_adjust_quantity_for_pack_size(requested, product)))
 
 
 # ---------------------------------------------------------------------------
@@ -939,6 +996,54 @@ def _run_quantity_self_test() -> None:
     assert _adjust_quantity_for_pack_size(24, EGGS_12) == 2
     assert _adjust_quantity_for_pack_size(2, CAN_15_5) == 2
     print("✓ pack-size adjustment unchanged (4 eggs -> 1 carton, 2 cans -> 2)")
+
+    # --- 2026-11-07 run_log review: each case below is a real order line. ---
+    LOOSE_1LB = {"product_name": "Zucchini", "size": "1 lb"}
+
+    # Shrimp, Oct 11: Kroger wrote the size as "16 ounces", which didn't
+    # parse, so 1.5 lbs bought one bag.
+    assert parse_size_to_oz("16 ounces") == 16.0
+    assert coverage_quantity({"quantity": 1, "notes": "1.5 lbs"}, {"size": "16 ounces"}) == 2
+    assert parse_size_to_oz("4 green onions") is None, "'g' must not match 'green'"
+    print("✓ '16 ounces' parses; 1.5 lbs shrimp buys 2 bags")
+
+    # Broccoli / baby potatoes, Oct 11: parsed as quantity 1.5, unit "lb".
+    broc = {"quantity": 1.5, "requested_quantity": 1.5, "unit": "lb", "notes": ""}
+    assert coverage_quantity(broc, LOOSE_1LB) == 2
+    assert coverage_quantity(broc, {"size": "1.5 lb"}) == 1
+    assert default_quantity(broc, {"size": "1.5 lb"}) == 1.0, "not round(1.5) = 2 bags"
+    assert coverage_quantity(broc, {"size": "1 ct"}) is None
+    print("✓ '1.5 lb' as quantity+unit is covered by weight, not bought as 1.5 packages")
+
+    # Cherry tomatoes / shredded carrots, Oct 11: cups are not packages.
+    assert coverage_quantity({"quantity": 2, "unit": "cup"}, {"size": "10 oz"}) == 1
+    assert coverage_quantity({"quantity": 8, "unit": "cups"}, {"size": "32 fl oz"}) == 2
+    print("✓ '2 cup cherry tomatoes' -> 1 package; 8 cups broth vs 32 fl oz -> 2")
+
+    # Zucchini, Oct 11: matched "Zucchini Tray, 3 ct" (2 -> 1 tray), swapped
+    # to loose zucchini, and the 1 carried over.
+    zuc = {"quantity": 1.0, "requested_quantity": 2, "unit": "count", "notes": ""}
+    assert default_quantity(zuc, {"product_name": "Zucchini Tray", "size": "3 ct"}) == 1.0
+    assert default_quantity(zuc, LOOSE_1LB) == 2.0
+    # Baguettes, the other direction: 2 -> hoagie rolls 6 ct should be 1 pack.
+    bag = {"quantity": 2, "requested_quantity": 2, "unit": "count", "notes": ""}
+    assert default_quantity(bag, {"product_name": "Kroger White Hoagie Rolls", "size": "6 ct / 14.5 oz"}) == 1.0
+    print("✓ swapping products recomputes the pack math from the parsed count")
+
+    # A pack-adjusted count must not be mistaken for an uncounted item:
+    # 4 salmon portions matched to a 4-pack is quantity 1 after adjustment,
+    # and "~6 oz each" must not then be read as the total.
+    salmon_pack = {**salmon, "quantity": 1.0, "requested_quantity": 4}
+    assert coverage_quantity(salmon_pack, {"product_name": "Salmon 4 ct", "size": "4 ct / 24 oz"}) is None
+    assert default_quantity(salmon_pack, {"product_name": "Salmon 4 ct", "size": "4 ct / 24 oz"}) == 1.0
+    print("✓ pack-adjusted counts still count")
+
+    # Chicken breasts, Oct 28: the parser now adds an estimated weight to a
+    # piece count; the notes' weight drives coverage.
+    breasts = {"quantity": 1, "unit": "", "notes": "boneless skinless, 2 pieces, ~1.5 lbs"}
+    assert coverage_quantity(breasts, {"size": "1 lb"}) == 2
+    print("✓ '2 chicken breasts (~1.5 lbs)' buys 2 lb, not 1")
+    assert default_quantity(beans, CAN_15_5) == 2.0
 
     print("\n✓ All tests passed.")
 

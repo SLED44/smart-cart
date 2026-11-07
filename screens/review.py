@@ -89,26 +89,30 @@ def render():
 
     # Quantity control
     qty_key = f"qty_{idx}"
-    qty_suggested = f"qty_suggested_{idx}"
+    qty_input_key = f"qty_input_{idx}"
 
-    # coverage_quantity() only fires for items the list didn't already count
-    # ("2 lbs ground beef"); an explicit "2 cans" keeps its 2.
-    if qty_key not in st.session_state:
-        base_qty = float(item.get("quantity", 1))
-        if current:
-            smart = product_matcher.coverage_quantity(item, current)
-            if smart is not None:
-                base_qty = float(smart)
-                st.session_state[qty_suggested] = True
-        st.session_state[qty_key] = max(1.0, base_qty)
+    # The default is worked out for whichever product is current, and again
+    # after a swap (pack sizes differ) unless the user has typed a number.
+    # The widget's own key is set too — a keyed number_input ignores `value=`
+    # once it exists, so updating qty_key alone left the old number on screen
+    # and then flagged it as a user edit. This runs before the widget, so
+    # writing its key here is allowed.
+    basis_key = f"qty_basis_{idx}"
+    basis = (current or {}).get("upc")
+    if qty_key not in st.session_state or (
+        st.session_state.get(basis_key) != basis
+        and not st.session_state.get(f"qty_user_edited_{idx}")
+    ):
+        qty = product_matcher.default_quantity(item, current)
+        st.session_state[qty_key] = qty
+        st.session_state[qty_input_key] = qty
+        st.session_state[basis_key] = basis
         # The quantity the screen proposed, before any user edit.
-        st.session_state[f"qty_default_{idx}"] = st.session_state[qty_key]
-
-    if current and not st.session_state.get(f"qty_locked_{idx}"):
-        smart = product_matcher.coverage_quantity(item, current)
-        if smart is not None and not st.session_state.get(f"qty_user_edited_{idx}"):
-            st.session_state[qty_key] = max(1.0, float(smart))
-            st.session_state[f"qty_default_{idx}"] = st.session_state[qty_key]
+        st.session_state[f"qty_default_{idx}"] = qty
+    # Streamlit drops an unrendered widget's state (e.g. after Back), so
+    # reseed it; `value=` can't be passed alongside a session-state key.
+    if qty_input_key not in st.session_state:
+        st.session_state[qty_input_key] = st.session_state[qty_key]
 
     col_qty, col_hint = st.columns([1, 2])
     with col_qty:
@@ -117,8 +121,7 @@ def render():
             "Quantity",
             min_value=1.0,
             step=1.0,
-            value=st.session_state[qty_key],
-            key=f"qty_input_{idx}",
+            key=qty_input_key,
         )
         if new_qty != prev_qty:
             st.session_state[f"qty_user_edited_{idx}"] = True
@@ -128,10 +131,11 @@ def render():
             smart = product_matcher.coverage_quantity(item, current)
             if smart is not None:
                 product_oz = product_matcher.parse_size_to_oz(current.get("size", ""))
+                asked = item_notes or f"{item.get('requested_quantity', '')} {item.get('unit', '')}"
                 if product_oz:
                     st.caption(
                         f"Suggested: **{smart}** × {current.get('size','')} "
-                        f"to cover {item_notes}"
+                        f"to cover {asked.strip()}"
                     )
 
     # Save as preferred toggle

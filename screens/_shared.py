@@ -168,17 +168,14 @@ def split_auto_confirmed():
             and item.get("item_key") not in sale_alert_keys
         ):
             # Weight-coverage math normally happens on the review screen,
-            # which auto-confirmed items never reach. Apply it here so
-            # "2 lbs ground beef" against a 1-lb preferred pack buys 2,
-            # not 1. coverage_quantity() leaves counted items alone — an
-            # auto-confirmed "2 cans" must never be silently rewritten to 1
-            # (there's no review card here for anyone to notice it).
+            # which auto-confirmed items never reach. Apply the same default
+            # here so "2 lbs ground beef" against a 1-lb preferred pack buys
+            # 2, not 1, while an auto-confirmed "2 cans" is never silently
+            # rewritten to 1 (there's no review card here to notice it).
             primary = item.get("primary")
             if primary:
                 import product_matcher
-                smart = product_matcher.coverage_quantity(item, primary)
-                if smart is not None:
-                    item = {**item, "quantity": float(smart)}
+                item = {**item, "quantity": product_matcher.default_quantity(item, primary)}
             auto_confirmed.append(item)
         else:
             needs_review.append(item)

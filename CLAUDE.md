@@ -193,6 +193,17 @@ Rough priority order. Pick from the top.
   `product_matcher.coverage_quantity(item, product)`, which returns None for
   anything the parser counted (quantity > 1). Fixed 2026-08-23; regression
   tests in `python3 product_matcher.py --test`.
+  **Since 2026-11-07 the proposed quantity comes from
+  `product_matcher.default_quantity(item, product)`** (review screen and
+  auto-confirm). It starts from `requested_quantity` (the parser's number),
+  because `item["quantity"]` is pack-adjusted for the *original* match.
+  Reusing that number after a swap turned "Zucchini Tray 3 ct" into 1 loose
+  zucchini. The review screen recomputes on every swap unless the user has
+  typed a number. A weight unit ("1.5 lb" as quantity+unit) is covered by
+  weight, and cups/tbsp/tsp mean 1 package unless the product is in fl oz.
+  Butcher items given as a piece count get an estimated weight from the
+  parser ("2 pieces, ~1.5 lbs"). The run_log review that found these is
+  summarised in the 2026-11-07 commit.
 - **A rejected cart add becomes quantity 1 — now flagged, not silent.**
   `cart_manager._post_individually()` retries a 400 *without* the `quantity`
   field (some Kroger API versions reject it); Kroger then adds exactly one.
