@@ -82,6 +82,7 @@ _CROSS_DEPT_LABELS = {"natural & organic", "international"}
 # Common unit conversions to ounces for size comparison
 _UNIT_TO_OZ = {
     "oz":    1.0,
+    "ounce": 1.0,
     "fl oz": 1.0,
     "floz":  1.0,
     "lb":    16.0,
@@ -564,6 +565,10 @@ def _run_self_test() -> None:
         print("✓ department match is case-blind and checks every category")
     finally:
         _search_products_for_scan = real_search
+
+    # Kroger writes some sizes as "16 ounces" (the Oct 11 shrimp).
+    assert _parse_size_to_oz("16 ounces") == 16.0
+    print("✓ '16 ounces' sizes compare")
     print("✓ All tests passed.")
 
 

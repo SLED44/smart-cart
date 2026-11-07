@@ -119,6 +119,8 @@ Quantity rules — read carefully:
   your estimate of the TOTAL weight in lbs to notes, weight last:
   Example: "2 boneless skinless chicken breasts" -> quantity: 1, unit: "", notes: "boneless skinless, 2 pieces, ~1.5 lbs"
   Example: "8 chicken thighs" -> quantity: 1, unit: "", notes: "8 pieces, ~2.5 lbs"
+  Loose produce given by weight follows the same rule:
+  Example: "1.5 lb baby potatoes" -> quantity: 1, unit: "", notes: "1.5 lbs"
 - For items sold by VOLUME (milk, broth, juice, olive oil):
   quantity = the number of containers, unit = the container size
   Example: "1 gallon whole milk" -> quantity: 1, unit: "gallon"
@@ -369,12 +371,37 @@ def validate_parsed_items(items: list) -> list:
         # Collapse duplicates by summing quantities
         key = item["item_key"]
         if key in seen_keys:
-            seen_keys[key]["quantity"] += item["quantity"]
+            kept = seen_keys[key]
+            total_lbs = _summed_weight_lbs(kept, item)
+            if total_lbs is not None:
+                # Two butcher lines ("8 chicken thighs (~2.5 lbs)" + "1.5 lb
+                # chicken thighs") are one weight to cover, not 2 packages.
+                # The total goes first: the coverage math reads the first
+                # weight in notes.
+                kept["notes"] = (f"~{total_lbs:g} lbs total; "
+                                 f"{kept.get('notes', '')}; {item.get('notes', '')}")
+            else:
+                kept["quantity"] += item["quantity"]
         else:
             seen_keys[key] = item
             cleaned.append(item)
 
     return cleaned
+
+
+def _summed_weight_lbs(a: dict, b: dict) -> float | None:
+    """Total weight in lbs when both items are the uncounted butcher shape
+    (quantity 1, no unit, weight in notes) — else None."""
+    from product_matcher import parse_weight_from_notes
+    total_oz = 0.0
+    for it in (a, b):
+        if it.get("quantity", 1) != 1 or (it.get("unit") or "").strip():
+            return None
+        oz = parse_weight_from_notes(it.get("notes", ""))
+        if not oz:
+            return None
+        total_oz += oz
+    return round(total_oz / 16.0, 2)
 
 
 # ---------------------------------------------------------------------------

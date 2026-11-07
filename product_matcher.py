@@ -910,6 +910,10 @@ def coverage_quantity(item: dict, product: dict) -> int | None:
             return None
         return max(1, math.ceil(round(parsed_qty * _TO_OZ[unit] / product_oz, 6)))
     if unit in _KITCHEN_FL_OZ:
+        # "6 cup yogurt" counts cups you buy; only a measure when the product
+        # itself isn't sold as cups.
+        if unit.startswith("cup") and "cup" in product.get("product_name", "").lower():
+            return None
         product_oz = parse_size_to_oz(size)
         if product_oz and "fl" in size.lower():
             return max(1, math.ceil(round(parsed_qty * _KITCHEN_FL_OZ[unit] / product_oz, 6)))
@@ -1018,6 +1022,8 @@ def _run_quantity_self_test() -> None:
     # Cherry tomatoes / shredded carrots, Oct 11: cups are not packages.
     assert coverage_quantity({"quantity": 2, "unit": "cup"}, {"size": "10 oz"}) == 1
     assert coverage_quantity({"quantity": 8, "unit": "cups"}, {"size": "32 fl oz"}) == 2
+    yog = {"quantity": 6, "requested_quantity": 6, "unit": "cup", "notes": ""}
+    assert default_quantity(yog, {"product_name": "Chobani Greek Yogurt Cup", "size": "5.3 oz"}) == 6.0
     print("✓ '2 cup cherry tomatoes' -> 1 package; 8 cups broth vs 32 fl oz -> 2")
 
     # Zucchini, Oct 11: matched "Zucchini Tray, 3 ct" (2 -> 1 tray), swapped
@@ -1044,6 +1050,21 @@ def _run_quantity_self_test() -> None:
     assert coverage_quantity(breasts, {"size": "1 lb"}) == 2
     print("✓ '2 chicken breasts (~1.5 lbs)' buys 2 lb, not 1")
     assert default_quantity(beans, CAN_15_5) == 2.0
+
+    # Two butcher lines for the same item collapse to one weight, not 2 packs.
+    from list_parser import validate_parsed_items
+    thighs = validate_parsed_items([
+        {"item_name": "Chicken Thigh", "quantity": 1, "unit": "", "notes": "8 pieces, ~2.5 lbs"},
+        {"item_name": "Chicken Thigh", "quantity": 1, "unit": "", "notes": "1.5 lbs"},
+    ])
+    assert len(thighs) == 1 and thighs[0]["quantity"] == 1
+    assert coverage_quantity(thighs[0], {"size": "1 lb"}) == 4, thighs[0]["notes"]
+    cans = validate_parsed_items([
+        {"item_name": "Canned Pinto Bean", "quantity": 2, "unit": "can", "notes": "15 oz each"},
+        {"item_name": "Canned Pinto Bean", "quantity": 1, "unit": "can", "notes": "15 oz"},
+    ])
+    assert cans[0]["quantity"] == 3, "counted duplicates still sum"
+    print("✓ duplicate butcher lines sum their weights; counted lines sum counts")
 
     print("\n✓ All tests passed.")
 

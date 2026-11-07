@@ -92,18 +92,18 @@ def render():
     qty_input_key = f"qty_input_{idx}"
 
     # The default is worked out for whichever product is current, and again
-    # after a swap (pack sizes differ) unless the user has typed a number.
+    # after every swap: pack sizes differ, so a number typed for the old
+    # product (3 loose zucchini) would mean something else for the new one
+    # (3 trays). Reruns on the same product keep what the user typed.
     # The widget's own key is set too — a keyed number_input ignores `value=`
     # once it exists, so updating qty_key alone left the old number on screen
     # and then flagged it as a user edit. This runs before the widget, so
     # writing its key here is allowed.
     basis_key = f"qty_basis_{idx}"
     basis = (current or {}).get("upc")
-    if qty_key not in st.session_state or (
-        st.session_state.get(basis_key) != basis
-        and not st.session_state.get(f"qty_user_edited_{idx}")
-    ):
+    if qty_key not in st.session_state or st.session_state.get(basis_key) != basis:
         qty = product_matcher.default_quantity(item, current)
+        st.session_state[f"qty_user_edited_{idx}"] = False
         st.session_state[qty_key] = qty
         st.session_state[qty_input_key] = qty
         st.session_state[basis_key] = basis
@@ -131,7 +131,10 @@ def render():
             smart = product_matcher.coverage_quantity(item, current)
             if smart is not None:
                 product_oz = product_matcher.parse_size_to_oz(current.get("size", ""))
-                asked = item_notes or f"{item.get('requested_quantity', '')} {item.get('unit', '')}"
+                if product_matcher.parse_weight_from_notes(item_notes):
+                    asked = item_notes
+                else:
+                    asked = f"{float(item.get('requested_quantity') or 1):g} {item.get('unit', '')}"
                 if product_oz:
                     st.caption(
                         f"Suggested: **{smart}** × {current.get('size','')} "

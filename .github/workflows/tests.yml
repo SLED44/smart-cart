@@ -29,5 +29,8 @@ jobs:
       - name: Run quantity-math tests
         run: python3 product_matcher.py --test
 
+      - name: Run review-screen tests
+        run: python3 -m screens._review_tests
+
       - name: Run sale-scanner tests
         run: python3 sale_scanner.py --test
