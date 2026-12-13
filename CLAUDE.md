@@ -315,6 +315,17 @@ Rough priority order. Pick from the top.
   pad thai → matchstick carrots, Thai sausage salad → red bell pepper,
   Vietnamese beef-noodle → radishes). Don't add them back when writing or
   importing a recipe; pick a substitute that fits the dish, not one blanket swap.
+- **Tortillas are their own carb, not bread.** Carb tags are `rice, pasta,
+  bread, tortilla, grain, potato, salad`. Until 2026-12-13 the Spoonacular
+  tagger filed "tortilla" under bread, so every taco/burrito/enchilada night
+  used up the once-a-week bread cap meant for burgers and sandwiches (a
+  taco night scored 45 points lower in any week that already had a burger). Tortilla has no
+  cap by default (`carb_limits.tortilla: null`, editable on the rules
+  screen). Saved rules from before then lack the key and get it from
+  defaults via `_merge_with_defaults`. Tag tacos, burritos, quesadillas,
+  enchiladas, flautas and chilaquiles `tortilla`. Also: the household
+  *loves* enchiladas. The never-again'd enchilada recipes were scraped junk
+  cut before ever being cooked, not a verdict on the dish.
 - **Green onions/scallions are a bunch, not a count.** The parser prompt and `mealplan_active._COUNT_PORTION` both collapse "4 scallions" to 1 bunch; only an explicit "N bunches" buys more.
 - **Household sauce rule: make the easy ones, buy the fiddly ones.** When writing
   or editing a recipe, make a sauce from scratch if it's quick and uses pantry

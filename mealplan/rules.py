@@ -190,6 +190,7 @@ def default_rules() -> dict:
             "rice":   2,    # katsu, fried rice, etc.
             "pasta":  2,    # cap to force grain rotation
             "bread":  1,    # easy to overdo (burgers, sandwiches)
+            "tortilla": None,  # tacos, burritos, enchiladas: their own carb, not bread
             "grain":  None, # quinoa/couscous/farro — encourage these
             "potato": 2,    # kid-friendly, healthy
             "salad":  2,    # main-dish salads
@@ -272,7 +273,7 @@ def _merge_with_defaults(stored: dict) -> dict:
 
 _VALID_SPICE = ("mild", "medium", "hot")
 _VALID_PROTEINS = ("beef", "pork", "chicken", "turkey", "fish", "lamb", "shrimp", "plant")
-_VALID_CARBS = ("rice", "pasta", "bread", "grain", "potato", "salad")
+_VALID_CARBS = ("rice", "pasta", "bread", "tortilla", "grain", "potato", "salad")
 
 
 def validate_rules(rules: dict) -> list[str]:

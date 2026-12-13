@@ -133,6 +133,26 @@ def rules_tests(t: _T):
     def _():
         assert validate_rules(default_rules()) == []
 
+    @t.case("tortilla is its own carb, uncapped by default")
+    def _():
+        from mealplan.rules import _merge_with_defaults
+        from mealplan.spoonacular import infer_carbs
+        rules = default_rules()
+        assert rules["carb_limits"]["tortilla"] is None
+        # A tortilla meal doesn't use up the once-a-week bread cap.
+        lineup = [R("burger", proteins=["beef"], carbs=["bread"])]
+        ev = evaluate_candidate(R("tacos", proteins=["pork"], carbs=["tortilla"]),
+                                rules, lineup, [], 0)
+        assert not any("soft cap" in r for r in ev.reasons), ev.reasons
+        # Rules saved before the tortilla category existed still validate.
+        old = default_rules()
+        del old["carb_limits"]["tortilla"]
+        assert validate_rules(_merge_with_defaults(old)) == []
+        # Spoonacular imports tag tortillas (and chips) as tortilla, not bread.
+        assert infer_carbs([{"name": "corn tortillas"}]) == ["tortilla"]
+        assert infer_carbs([{"name": "tortilla chips"}]) == ["tortilla"]
+        assert infer_carbs([{"name": "hamburger bun"}]) == ["bread"]
+
     @t.case("validate_rules: catches missing fields")
     def _():
         bad = default_rules()
