@@ -1231,6 +1231,173 @@ def step_tag_tests(t: "_T") -> None:
         assert 'var HL = {"1": [13]};' in html_doc
 
 
+# ---------------------------------------------------------------------------
+# Slow-cooker swaps + whole-library search (mealplan/swap.py)
+# ---------------------------------------------------------------------------
+
+def swap_equipment_search_tests(t: "_T") -> None:
+    from mealplan import swap as _swap
+    from mealplan import library as _libmod
+    from mealplan import event_log as _evt
+
+    recipes = [
+        R("sc_chili", cuisines=["american"], proteins=["turkey"], equipment=["slow_cooker"]),
+        R("sc_carnitas", cuisines=["mexican"], proteins=["pork"], equipment=["slow_cooker"]),
+        R("sc_butter_chk", cuisines=["indian"], proteins=["chicken"], equipment=["slow_cooker"]),
+        R("sc_old", cuisines=["american"], proteins=["beef"], equipment=["slow_cooker"],
+          status="retired"),
+        R("chk_katsu", title="Chicken Katsu", cuisines=["japanese"], proteins=["chicken"]),
+        R("chk_tacos", cuisines=["mexican"], proteins=["chicken"]),
+        R("shrimp_scampi", title="Shrimp Scampi", cuisines=["italian"], proteins=["shrimp"]),
+        R("bad_katsu", title="Pork Katsu", cuisines=["japanese"], proteins=["pork"],
+          status="never_again"),
+    ]
+    recipes[4]["ingredients"] = [{"name": "panko breadcrumbs"}]
+    by_id = {r["id"]: r for r in recipes}
+
+    def fake_filter(cuisine=None, protein=None, status=None, name_search=None):
+        return [r for r in recipes
+                if (not cuisine or cuisine in r["cuisines"])
+                and (not protein or protein in r["proteins"])]
+
+    orig = (_libmod.filter, _libmod.get, _libmod.get_all, _evt.feedback_signals)
+    _libmod.filter = fake_filter
+    _libmod.get = lambda rid: by_id.get(rid)
+    _libmod.get_all = lambda: dict(by_id)
+    _evt.feedback_signals = lambda *a, **k: {}
+    try:
+        rules = default_rules()
+
+        @t.case("slow-cooker swap lists only other slow-cooker recipes, any protein")
+        def _():
+            res = _swap.get_swap_candidates(0, [by_id["sc_chili"]], rules,
+                                            protein="turkey", equipment="slow_cooker")
+            ids = {c.recipe["id"] for c in res.candidates}
+            assert ids == {"sc_carnitas", "sc_butter_chk"}, ids
+
+        @t.case("without the slow-cooker filter the protein filter applies again")
+        def _():
+            res = _swap.get_swap_candidates(0, [by_id["sc_butter_chk"]], rules,
+                                            protein="chicken", min_match=1)
+            assert all("chicken" in c.recipe["proteins"] for c in res.candidates)
+
+        @t.case("search matches title words, ignores protein, hides never-again")
+        def _():
+            res = _swap.search_recipes("katsu", 0, [by_id["sc_chili"]], rules)
+            ids = [c.recipe["id"] for c in res.candidates]
+            assert ids == ["chk_katsu"], ids
+
+        @t.case("search matches ingredient names, title hits rank first")
+        def _():
+            by_id["chk_tacos"]["ingredients"] = [{"name": "panko"}]
+            try:
+                res = _swap.search_recipes("chicken", 0, [by_id["sc_chili"]], rules)
+                ids = [c.recipe["id"] for c in res.candidates]
+                assert set(ids) >= {"chk_katsu", "chk_tacos"}
+                res = _swap.search_recipes("panko", 0, [by_id["sc_chili"]], rules)
+                assert {c.recipe["id"] for c in res.candidates} == {"chk_katsu", "chk_tacos"}
+            finally:
+                by_id["chk_tacos"].pop("ingredients", None)
+
+        @t.case("search leaves out meals already in the lineup")
+        def _():
+            res = _swap.search_recipes("katsu", 1, [by_id["chk_katsu"], by_id["sc_chili"]], rules)
+            assert not res.candidates
+
+        @t.case("search still shows a rule-breaker, with a warning")
+        def _():
+            r2 = default_rules()
+            r2["state"] = {**(r2.get("state") or {}), "current_week": 10}
+            for e in r2.get("protein_cadences") or []:
+                if e.get("protein") == "shrimp":
+                    e["last_used_week"] = 10
+            res = _swap.search_recipes("scampi", 0, [by_id["sc_chili"]], r2)
+            assert [c.recipe["id"] for c in res.candidates] == ["shrimp_scampi"]
+            assert res.candidates[0].warning, "cadence-blocked pick should carry a warning"
+    finally:
+        _libmod.filter, _libmod.get, _libmod.get_all, _evt.feedback_signals = orig
+
+
+# ---------------------------------------------------------------------------
+# This week / next week (mealplan/weeks.py)
+# ---------------------------------------------------------------------------
+
+def weeks_tests(t: "_T") -> None:
+    from mealplan import weeks as wk
+
+    store: dict = {}
+    orig = (wk.kv_get, wk.kv_put, wk.kv_delete)
+    wk.kv_get = lambda k, d=None: store.get(k, d)
+    wk.kv_put = lambda k, v: store.__setitem__(k, v)
+    wk.kv_delete = lambda k: store.pop(k, None)
+
+    def plan(ids, stamp):
+        return {"week_number": 1, "confirmed_at": stamp,
+                "meals": [{"recipe_id": i, "added_via": "proposal"} for i in ids],
+                "grocery_list_generated_at": "x"}
+
+    try:
+        @t.case("Made it stamps this week's slot, then next week's")
+        def _():
+            store.clear()
+            store["current_plan"] = plan(["a", "b"], "t1")
+            store["next_plan"] = plan(["c"], "t2")
+            assert wk.mark_cooked("a") == wk.CURRENT
+            assert wk.progress(wk.load(wk.CURRENT)) == (1, 2)
+            assert wk.mark_cooked("c") == wk.NEXT, "cooking next week's meal early counts"
+            assert wk.mark_cooked("zzz") is None
+
+        @t.case("a recipe twice in a week ticks one slot per Made it")
+        def _():
+            store.clear()
+            store["current_plan"] = plan(["a", "a"], "t1")
+            wk.mark_cooked("a")
+            assert wk.progress(wk.load(wk.CURRENT)) == (1, 2)
+            wk.mark_cooked("a")
+            assert wk.is_complete(wk.load(wk.CURRENT))
+
+        @t.case("advance promotes next week and clears next_plan")
+        def _():
+            store.clear()
+            store["current_plan"] = plan(["a"], "t1")
+            store["next_plan"] = plan(["c"], "t2")
+            new = wk.advance()
+            assert new["meals"][0]["recipe_id"] == "c"
+            assert store["current_plan"]["meals"][0]["recipe_id"] == "c"
+            assert "next_plan" not in store
+            assert wk.advance() is None, "no next plan → nothing moves"
+            assert store["current_plan"]["meals"][0]["recipe_id"] == "c"
+
+        @t.case("plan-next confirm queues behind a live week, else replaces it")
+        def _():
+            assert wk.confirm_target(plan(["a"], "t1")) == wk.NEXT
+            assert wk.confirm_target(None) == wk.CURRENT
+
+        @t.case("a meal edit marks groceries stale and rewrites its history entry")
+        def _():
+            store.clear()
+            p = plan(["a", "b"], "t9")
+            store["meal_plan_history"] = [plan(["x"], "t0"), plan(["a", "b"], "t9")]
+            p["meals"][1] = {"recipe_id": "z", "added_via": "search"}
+            wk.save(wk.CURRENT, p, meals_changed=True)
+            assert store["current_plan"]["grocery_list_generated_at"] is None
+            hist = store["meal_plan_history"]
+            assert [m["recipe_id"] for m in hist[1]["meals"]] == ["a", "z"]
+            assert [m["recipe_id"] for m in hist[0]["meals"]] == ["x"]
+
+        @t.case("✓ toggle sets and clears cooked")
+        def _():
+            store.clear()
+            store["current_plan"] = plan(["a"], "t1")
+            assert wk.set_cooked(wk.CURRENT, 0, True)
+            assert wk.is_complete(wk.load(wk.CURRENT))
+            wk.set_cooked(wk.CURRENT, 0, False)
+            assert not wk.is_complete(wk.load(wk.CURRENT))
+            assert not wk.set_cooked(wk.CURRENT, 5, True)
+    finally:
+        wk.kv_get, wk.kv_put, wk.kv_delete = orig
+
+
 def main() -> int:
     t = _T()
     rules_tests(t)
@@ -1243,6 +1410,8 @@ def main() -> int:
     time_format_tests(t)
     protein_target_tests(t)
     step_tag_tests(t)
+    swap_equipment_search_tests(t)
+    weeks_tests(t)
     return t.summary()
 
 

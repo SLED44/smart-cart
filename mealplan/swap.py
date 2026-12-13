@@ -30,6 +30,7 @@ class SwapCandidate:
     relaxations_applied: list[str] = field(default_factory=list)
     source: str = "library"  # "library" or "spoonacular"
     protein_match: bool = True  # False only for the thin-protein top-up fillers
+    warning: str = ""           # search results only: the rule this pick breaks
 
 
 @dataclass
@@ -52,6 +53,7 @@ def get_swap_candidates(
     n: int = TARGET_N,
     min_match: int = MIN_MATCH,
     cut: str | None = None,
+    equipment: str | None = None,
 ) -> SwapResult:
     """
     Return up to ``n`` ranked swap candidates for ``slot_index``.
@@ -71,6 +73,9 @@ def get_swap_candidates(
     are only recipes using that cut, from the library only — no Spoonacular,
     no other-protein top-up, and ``protein`` is ignored. Paging with
     ``seen_ids`` walks through every match and then comes back empty.
+
+    ``equipment`` ("slow_cooker") works the same way for appliance-bound
+    slots: only recipes using that appliance, any protein, library only.
     """
     history = history or []
     seen_ids = set(seen_ids or [])
@@ -89,6 +94,10 @@ def get_swap_candidates(
         return _cut_candidates(cut, rules, eval_lineup, history, feedback,
                                cuisine=cuisine, name_search=name_search,
                                skip_ids=seen_ids | excluded_ids, n=n)
+    if equipment:
+        return _equipment_candidates(equipment, rules, eval_lineup, history, feedback,
+                                     cuisine=cuisine, name_search=name_search,
+                                     skip_ids=seen_ids | excluded_ids, n=n)
 
     # Step 1 — library-side filter (protein-matched when a protein is given).
     pool = library.filter(cuisine=cuisine, protein=protein, name_search=name_search)
@@ -199,6 +208,100 @@ def _cut_candidates(cut, rules, eval_lineup, history, feedback, *,
             result.note = (f"No more {cut} recipes in your library after {after}. "
                            f"Add more via 📝 Paste a recipe.")
     return result
+
+
+def uses_equipment(recipe: dict | None, equipment: str) -> bool:
+    return equipment.lower() in {(e or "").lower() for e in ((recipe or {}).get("equipment") or [])}
+
+
+def _equipment_candidates(equipment, rules, eval_lineup, history, feedback, *,
+                          cuisine, name_search, skip_ids, n) -> SwapResult:
+    """Library-only candidates that use ``equipment`` (any protein). Mirrors
+    _cut_candidates: strict level first, relax only to fill the page."""
+    label = equipment.replace("_", " ")
+    pool = [r for r in library.filter(cuisine=cuisine, name_search=name_search)
+            if r.get("status") not in (library.STATUS_NEVER_AGAIN, library.STATUS_RETIRED)
+            and r.get("id") not in skip_ids and uses_equipment(r, equipment)]
+    candidates = _evaluate_pool(pool, rules, eval_lineup, history, source="library",
+                                feedback=feedback, max_level=0)
+    if len(candidates) < n:
+        candidates = _evaluate_pool(pool, rules, eval_lineup, history, source="library",
+                                    feedback=feedback, max_level=MAX_RELAXATION_LEVEL)
+    result = _top_n(SwapResult(candidates=candidates), n)
+    if 0 < len(result.candidates) < n:
+        after = "these" if len(result.candidates) != 1 else "this one"
+        result.note = f"No more {label} recipes in your library after {after}."
+    return result
+
+
+# Statuses search never surfaces: the user already said no to these.
+_SEARCH_HIDDEN = {"in exclusions"}
+
+
+def search_recipes(
+    query: str,
+    slot_index: int,
+    current_lineup: list[dict],
+    rules: dict,
+    history: list[dict] | None = None,
+    n: int = 12,
+) -> SwapResult:
+    """Find recipes by name for a swap, across the whole library.
+
+    Unlike the filtered candidate list, search ignores the protein / cuisine /
+    slow-cooker / cut filters and the variety soft rules: you typed a name, so
+    you get that recipe. Every word of ``query`` must appear in the title, a
+    cuisine, a protein, or an ingredient name; title hits rank first.
+
+    A recipe a hard rule would block (shrimp cadence, protein ceiling, spicy
+    title) is still shown, with ``warning`` saying which rule — guardrails warn,
+    they don't wall. Never-again, retired and excluded recipes stay hidden, and
+    so do the recipes already in this lineup (the one being replaced included).
+    """
+    words = [w for w in (query or "").lower().split() if w]
+    if not words:
+        return SwapResult()
+    history = history or []
+    eval_lineup = [r for i, r in enumerate(current_lineup) if i != slot_index]
+    in_lineup = {r.get("id") for r in current_lineup if r.get("id")}
+    try:
+        from mealplan.event_log import feedback_signals
+        feedback = feedback_signals()
+    except Exception:
+        feedback = {}
+
+    hits: list[tuple[bool, dict]] = []
+    for r in library.get_all().values():
+        if r.get("status") in (library.STATUS_NEVER_AGAIN, library.STATUS_RETIRED):
+            continue
+        if r.get("id") in in_lineup:
+            continue
+        title = (r.get("title") or "").lower()
+        rest = " ".join([*(c.lower() for c in r.get("cuisines") or []),
+                         *(p.lower() for p in r.get("proteins") or []),
+                         *((i.get("name") or "").lower() for i in r.get("ingredients") or [])])
+        if all(w in title or w in rest for w in words):
+            hits.append((all(w in title for w in words), r))
+
+    out: list[tuple[bool, SwapCandidate]] = []
+    for title_hit, r in hits:
+        ev = evaluate_candidate(r, rules, eval_lineup, history,
+                                relaxation_level=MAX_RELAXATION_LEVEL, feedback=feedback)
+        if not ev.eligible and ev.rejection_reason in _SEARCH_HIDDEN:
+            continue
+        out.append((title_hit, SwapCandidate(
+            recipe=r,
+            score=ev.score if ev.eligible else 0.0,
+            reasons=list(ev.reasons or []),
+            relaxations_applied=list(ev.relaxations_applied or []),
+            warning="" if ev.eligible else (ev.rejection_reason or "outside your rules"),
+        )))
+    out.sort(key=lambda p: (not p[0], bool(p[1].warning), -p[1].score,
+                            (p[1].recipe.get("title") or "").lower()))
+    res = SwapResult(candidates=[c for _, c in out[:n]])
+    if len(out) > n:
+        res.note = f"Showing the first {n} of {len(out)} matches — type more to narrow it."
+    return res
 
 
 def mark_never_again(recipe_id: str, rules: dict) -> dict:

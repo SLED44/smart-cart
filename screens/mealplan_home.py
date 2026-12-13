@@ -2,17 +2,21 @@
 Meal Planner home — landing for the meal-plan tab.
 
 What it shows:
-    - Library status (count, favorites, missing pieces)
-    - Current week's confirmed plan (if any) with quick link to active view
     - In-progress lineup (if any) with Resume / Discard
-    - Primary CTA: "Plan this week" with N input
+    - This week's confirmed plan with cooked progress, and next week's plan
+      once one is confirmed (mealplan/weeks.py)
+    - "Move on to next week" — promotes next week's plan once every meal this
+      week is cooked (offered early too, as a secondary button)
+    - "Plan next week" controls when there's no next plan yet; "Plan this
+      week" when there's nothing at all
+    - Library status (count, favorites, missing pieces)
     - Settings expander: Rules / Bootstrap / Library / Paste / State import
 """
 
 import streamlit as st
 
 import auth
-from mealplan import library
+from mealplan import library, weeks
 from mealplan.protein_match import parse_request
 from mealplan.rules import load_rules
 from sc_design import (
@@ -27,7 +31,6 @@ from screens import _recipe_view
 from screens._shared import go
 
 KEY_PENDING_LINEUP = "pending_lineup"
-KEY_CURRENT_PLAN = "current_plan"
 
 # Admin links shown in the Settings expander. Filtered against main.SCREENS
 # so unfinished phases don't show as dead links.
@@ -54,15 +57,25 @@ def render():
     summary = library.data_summary()
     rules = load_rules()
     pending = kv_get(KEY_PENDING_LINEUP, None)
-    current = kv_get(KEY_CURRENT_PLAN, None)
+    if not (pending and (pending.get("meals") or pending.get("titles"))):
+        pending = None
+    current = weeks.load(weeks.CURRENT)
+    nxt = weeks.load(weeks.NEXT)
 
     # Hero first: the primary action for the current state leads the page so
-    # the thing you most want (open / resume / plan) is never below the fold.
-    if pending and (pending.get("meals") or pending.get("titles")):
+    # the thing you most want (move on / open / resume / plan) is never below
+    # the fold.
+    if nxt and (not current or weeks.is_complete(current)):
+        _render_move_on(current, nxt, primary=True)
+    if pending:
         _render_pending_section(pending, rules)
-    elif current and current.get("meals"):
+    if current:
         _render_current_plan_section(current)
-    else:
+    if nxt:
+        _render_next_plan_section(nxt, current)
+    elif current and not pending:
+        _render_plan_next_section(current)
+    if not (pending or current or nxt):
         _render_plan_new_section(summary, rules)
 
     # Stats demoted to a secondary strip beneath the hero.
@@ -74,6 +87,27 @@ def render():
 # ---------------------------------------------------------------------------
 # Sections
 # ---------------------------------------------------------------------------
+
+def _render_move_on(current: dict | None, nxt: dict, primary: bool):
+    """The week flip. Primary (with a success banner) once this week is fully
+    cooked; a quieter early-exit button otherwise — guardrails warn, they
+    don't wall (a skipped meal shouldn't trap you in the old week)."""
+    if primary:
+        st.success("🎉 Every meal this week is cooked. Next week's plan is ready.")
+    else:
+        done, total = weeks.progress(current)
+        st.caption(f"{total - done} meal{'s' if total - done != 1 else ''} this week "
+                   f"not marked cooked yet. You can still move on — they're dropped.")
+    if st.button("Move on to next week →",
+                 type="primary" if primary else "secondary",
+                 use_container_width=primary,
+                 key="mph_move_on" if primary else "mph_move_on_early"):
+        new = weeks.advance()
+        if new:
+            st.session_state.mealplan_cook_flash = (
+                f"Week #{new.get('week_number', '?')} is now this week's plan.")
+        st.rerun()
+
 
 def _render_stats(summary: dict, rules: dict, current: dict | None):
     by_status = summary.get("by_status") or {}
@@ -239,7 +273,8 @@ def _render_pending_section(pending: dict, rules: dict):
     with st.container(border=True):
         st.html(plan_hero_header(
             tone="amber",
-            heading="Plan in progress",
+            heading=("Next week — in progress" if pending.get("target") == weeks.NEXT
+                     else "Plan in progress"),
             pill_text="In progress",
             meta_right=meta_right,
         ))
@@ -266,26 +301,52 @@ def _render_pending_section(pending: dict, rules: dict):
             st.rerun()
 
 
-def _render_current_plan_section(current: dict):
-    meals = current.get("meals") or []
-    entries = _resolve_recipes(meals, library.get_all())
-    confirmed = current.get("confirmed_at", "")
+def _week_section(plan: dict, *, week: str, heading: str, tone: str, pill: str):
+    """One confirmed week: hero tiles (each opens cooking mode) + Open button."""
+    entries = _resolve_recipes(plan.get("meals") or [], library.get_all())
+    confirmed = plan.get("confirmed_at", "")
     with st.container(border=True):
         st.html(plan_hero_header(
-            tone="green",
-            heading="This week's plan",
-            pill_text="Confirmed",
-            meta_right=f"Week #{current.get('week_number','?')}"
+            tone=tone, heading=heading, pill_text=pill,
+            meta_right=f"Week #{plan.get('week_number','?')}"
                        + (f" · {confirmed[:10]}" if confirmed else ""),
         ))
         _render_meal_tiles(
-            entries, key_prefix="current",
+            entries, key_prefix=week,
             on_open=_open_meal,
             help_text="Open this meal in cooking mode",
             blocked_help="This recipe was deleted from the library",
         )
+    label = "Open next week's plan" if week == weeks.NEXT else "Open this week's plan"
+    if st.button(f"📅 {label}", type="primary" if week == weeks.CURRENT else "secondary",
+                 use_container_width=True, key=f"mph_open_{week}"):
+        st.session_state.mealplan_active_week = week
+        go("mealplan_active")
 
-    # Size the next week up front, so you don't generate 5 when you need 2.
+
+def _render_current_plan_section(current: dict):
+    done, total = weeks.progress(current)
+    _week_section(current, week=weeks.CURRENT, heading="This week's plan",
+                  tone="green",
+                  pill=("All cooked ✓" if done == total else f"{done} of {total} cooked"))
+
+
+def _render_next_plan_section(nxt: dict, current: dict | None):
+    st.write("")
+    _week_section(nxt, week=weeks.NEXT, heading="Next week's plan",
+                  tone="sky", pill="Up next")
+    if current and not weeks.is_complete(current):
+        _render_move_on(current, nxt, primary=False)
+
+
+def _render_plan_next_section(current: dict):
+    """No next plan yet — size it up front, so you don't generate 5 when
+    you need 2. Confirming queues it behind this week."""
+    meals = current.get("meals") or []
+    st.write("")
+    st.subheader("Plan next week")
+    if weeks.is_complete(current):
+        st.caption("This week's meals are all cooked — line up the next week.")
     col_n, col_sc = st.columns([1, 2])
     with col_n:
         replan_n = int(st.number_input(
@@ -298,21 +359,17 @@ def _render_current_plan_section(current: dict):
             key="mph_replan_sc")
     replan_protein = _protein_input("mph_replan_protein")
 
-    col_active, col_new = st.columns([2, 1])
-    with col_active:
-        if st.button("📅 Open this week's plan", type="primary",
-                     use_container_width=True, key="mph_open_active"):
-            go("mealplan_active")
-    with col_new:
-        if st.button("🔄 Plan a new week",
-                     use_container_width=True, key="mph_replan"):
-            # propose only generates when this flag is set; without it (and with
-            # no pending lineup) it dead-ends on "No plan in progress".
-            st.session_state.mealplan_propose_n = replan_n
-            st.session_state.mealplan_propose_include_sc = replan_sc
-            st.session_state.mealplan_propose_protein = replan_protein
-            st.session_state.mealplan_propose_fresh = True
-            go("mealplan_propose")
+    if st.button(f"Plan next week ({replan_n} meal{'s' if replan_n != 1 else ''}) →",
+                 use_container_width=True, key="mph_replan",
+                 type="primary" if weeks.is_complete(current) else "secondary"):
+        # propose only generates when this flag is set; without it (and with
+        # no pending lineup) it dead-ends on "No plan in progress".
+        st.session_state.mealplan_propose_n = replan_n
+        st.session_state.mealplan_propose_include_sc = replan_sc
+        st.session_state.mealplan_propose_protein = replan_protein
+        st.session_state.mealplan_propose_target = weeks.NEXT
+        st.session_state.mealplan_propose_fresh = True
+        go("mealplan_propose")
 
 
 def _open_meal(rid: str, recipe: dict):

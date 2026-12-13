@@ -11,20 +11,36 @@ specified and the library has fewer than 5 eligible candidates (PRD §10.2).
 A 🎯 slot (``target_cut`` — "use up this protein") shows only recipes using
 that cut, library only, and "Give me 5 new options" pages through the rest of
 them. Unticking "Only <cut>" drops back to the normal protein filter.
+
+Replacing a slow-cooker meal works the same way: "🍲 Only slow-cooker
+recipes" (on by default) lists other slow-cooker recipes, any protein.
+
+The 🔎 search box looks through the whole library by title / cuisine /
+ingredient and ignores every filter above it, rule-breakers included (with a
+warning) — you typed a name, so you get that recipe.
+
+``mealplan_swap_target`` says which plan is being edited: "pending" (the
+propose screen, default), or "current" / "next" (a confirmed week, from the
+plan screen — see mealplan/weeks.py).
 """
 
 from datetime import datetime, timezone
 
 import streamlit as st
 
-from mealplan import library
+from mealplan import library, weeks
 from mealplan.event_log import (
     EVT_RECIPE_NEVER_AGAIN,
     EVT_SLOT_SWAPPED,
     log_event,
 )
 from mealplan.rules import _VALID_PROTEINS, default_rules, load_rules, save_rules
-from mealplan.swap import get_swap_candidates, mark_never_again
+from mealplan.swap import (
+    get_swap_candidates,
+    mark_never_again,
+    search_recipes,
+    uses_equipment,
+)
 from applog import get_logger
 
 _log = get_logger(__name__)
@@ -66,11 +82,16 @@ _NAME_KEY = "mealplan_swap_name_search"
 _SEEN_KEY = "mealplan_swap_seen_ids"
 _INIT_KEY = "mealplan_swap_initialized_for"  # slot the filters were seeded for
 _CUT_ONLY_KEY = "mealplan_swap_cut_only"     # 🎯 slot: restrict to its cut
+_SC_ONLY_KEY = "mealplan_swap_sc_only"       # slow-cooker slot: restrict to slow cooker
+_SEARCH_KEY = "mealplan_swap_search"         # whole-library search text
+_TARGET_KEY = "mealplan_swap_target"         # "pending" | "current" | "next"
+_PENDING = "pending"
+_SLOW_COOKER = "slow_cooker"
 
 # Selectbox/text widget keys — cleared between slots so the seeded protein
 # isn't shadowed by a value the widget persisted from a previous slot.
 _WIDGET_KEYS = ("mp_swap_cui_input", "mp_swap_pro_input", "mp_swap_name_input",
-                "mp_swap_cut_only_input")
+                "mp_swap_cut_only_input", "mp_swap_sc_only_input", "mp_swap_search_input")
 
 _ANY = "any"
 
@@ -91,8 +112,30 @@ def _match_protein(recipe: dict | None) -> str:
     return proteins[0] if proteins[0] in _VALID_PROTEINS else _ANY
 
 
+def _target() -> str:
+    return st.session_state.get(_TARGET_KEY) or _PENDING
+
+
+def _load_plan(target: str) -> dict | None:
+    if target == _PENDING:
+        return kv_get(KEY_PENDING_LINEUP, None)
+    return weeks.load(target)
+
+
+def _back_screen(target: str) -> str:
+    return "mealplan_propose" if target == _PENDING else "mealplan_active"
+
+
+def _go_back(target: str):
+    if target != _PENDING:
+        st.session_state.mealplan_active_week = target
+    _clear_session()
+    go(_back_screen(target))
+
+
 def render():
-    pending = kv_get(KEY_PENDING_LINEUP, None)
+    target = _target()
+    pending = _load_plan(target)
     slot_index = st.session_state.get(_SLOT_KEY)
     if not pending or slot_index is None:
         st.warning("No slot to swap. Open a plan from the meal-planner home first.")
@@ -103,9 +146,8 @@ def render():
 
     meals = pending.get("meals") or []
     if slot_index >= len(meals):
-        st.warning("Slot is out of range. Returning to propose screen.")
-        _clear_session()
-        go("mealplan_propose")
+        st.warning("Slot is out of range. Returning to the plan.")
+        _go_back(target)
         return
 
     # One library fetch for the whole render — library.get() is a full KV
@@ -115,7 +157,11 @@ def render():
     current_slot = meals[slot_index]
     current_recipe = lib.get(current_slot.get("recipe_id")) if current_slot.get("recipe_id") else None
 
-    st.title(f"🔁 Replace slot {slot_index + 1}")
+    if target == _PENDING:
+        st.title(f"🔁 Replace slot {slot_index + 1}")
+    else:
+        which = "next week" if target == weeks.NEXT else "this week"
+        st.title(f"🔁 Replace meal {slot_index + 1} · {which}")
     if current_recipe:
         st.caption(f"Currently: **{current_recipe.get('title','(untitled)')}** — "
                    f"{'/'.join(current_recipe.get('proteins') or []) or 'no proteins'}, "
@@ -129,13 +175,22 @@ def render():
     # Seed the protein filter from the meal being replaced on first entry for
     # this slot, so the default list matches it (chicken→chicken, veg→veg).
     # Only seeds once per slot — a user override (incl. "Any protein") sticks.
-    if st.session_state.get(_INIT_KEY) != slot_index:
+    init_for = (target, slot_index)
+    if st.session_state.get(_INIT_KEY) != init_for:
         st.session_state[_PROTEIN_KEY] = _match_protein(current_recipe)
         st.session_state[_CUT_ONLY_KEY] = True
-        st.session_state[_INIT_KEY] = slot_index
+        st.session_state[_SC_ONLY_KEY] = True
+        st.session_state[_INIT_KEY] = init_for
 
     target_cut = current_slot.get("target_cut")
     protein_req = pending.get("protein_request")
+
+    # 🔎 Whole-library search — overrides every filter below when non-empty.
+    search = _render_search_box()
+    if search:
+        _render_search_results(search, slot_index, meals, pending, rules, lib, target)
+        return
+
     if target_cut:
         cut_only = st.checkbox(f"🎯 Only {target_cut} recipes",
                                value=bool(st.session_state.get(_CUT_ONLY_KEY, True)),
@@ -146,7 +201,20 @@ def render():
             st.rerun()
     cut = target_cut if target_cut and st.session_state.get(_CUT_ONLY_KEY, True) else None
 
-    _render_filter_bar(rules, protein_disabled=bool(cut))
+    # Slow-cooker meal → offer other slow-cooker recipes (any protein).
+    equipment = None
+    if not cut and uses_equipment(current_recipe, _SLOW_COOKER):
+        sc_only = st.checkbox("🍲 Only slow-cooker recipes",
+                              value=bool(st.session_state.get(_SC_ONLY_KEY, True)),
+                              key="mp_swap_sc_only_input")
+        if sc_only != st.session_state.get(_SC_ONLY_KEY, True):
+            st.session_state[_SC_ONLY_KEY] = sc_only
+            st.session_state[_SEEN_KEY] = []
+            st.rerun()
+        if st.session_state.get(_SC_ONLY_KEY, True):
+            equipment = _SLOW_COOKER
+
+    _render_filter_bar(rules, protein_disabled=bool(cut or equipment))
 
     cuisine = st.session_state.get(_CUISINE_KEY, _ANY)
     protein = st.session_state.get(_PROTEIN_KEY, _ANY)
@@ -156,6 +224,9 @@ def render():
         have = (protein_req or {}).get("text") or cut
         st.caption(f"Using up **{have}** — showing only {cut} recipes from your "
                    f"library. “Give me 5 new options” pages through the rest.")
+    elif equipment:
+        st.caption("Showing other **slow-cooker** recipes (any protein). Untick "
+                   "“Only slow-cooker recipes” to pick something else.")
     elif protein != _ANY:
         st.caption(f"Showing **{protein}** options to match this meal — "
                    f"change the Protein filter to broaden.")
@@ -182,10 +253,11 @@ def render():
             name_search=name_arg,
             seen_ids=seen_ids,
             cut=cut,
+            equipment=equipment,
         )
 
     st.divider()
-    _render_action_bar(result)
+    _render_action_bar(result, target)
 
     if result.note:
         st.info(result.note)
@@ -200,7 +272,7 @@ def render():
     if not result.candidates and cut:
         if cuisine_arg or name_arg:
             st.warning(f"No more {cut} recipes match these filters. Clear the "
-                       f"Cuisine / Name filters to see the rest.")
+                       f"Cuisine filter to see the rest.")
         elif seen_ids:
             st.warning(f"You've seen every {cut} recipe in your library. "
                        f"**↻ Reset filters** starts the list over, or untick "
@@ -209,6 +281,15 @@ def render():
             st.warning(f"No {cut} recipes in your library fit your rules. Untick "
                        f"“Only {cut} recipes” to pick from any protein, or add one "
                        f"via 📝 Paste a recipe.")
+        return
+    if not result.candidates and equipment:
+        if seen_ids:
+            st.warning("You've seen every slow-cooker recipe that fits. **↻ Reset "
+                       "filters** starts the list over, or untick “Only slow-cooker "
+                       "recipes”.")
+        else:
+            st.warning("No other slow-cooker recipes fit these filters. Clear the "
+                       "Cuisine filter, or untick “Only slow-cooker recipes”.")
         return
     if not result.candidates:
         st.warning("No candidates after filtering. Try loosening the filter, or pick "
@@ -228,7 +309,55 @@ def render():
               ", ".join(f"{s['title']}({s['score']:.0f})" for s in shown))
 
     for cand in result.candidates:
-        _render_candidate_card(cand, slot_index, meals, pending, rules, lib, cut)
+        _render_candidate_card(cand, slot_index, meals, pending, rules, lib, target, cut)
+
+
+# ---------------------------------------------------------------------------
+# Search
+# ---------------------------------------------------------------------------
+
+def _render_search_box() -> str:
+    cur = st.session_state.get(_SEARCH_KEY, "")
+    text = st.text_input(
+        "🔎 Search all recipes", value=cur, key="mp_swap_search_input",
+        placeholder="Type a recipe name or ingredient — e.g. katsu, salmon, chili",
+        help="Searches your whole library and ignores the filters below.")
+    if text != cur:
+        st.session_state[_SEARCH_KEY] = text
+        st.rerun()
+    return text.strip()
+
+
+def _render_search_results(query: str, slot_index: int, meals: list[dict], pending: dict,
+                           rules: dict, lib: dict, target: str):
+    history = kv_get(KEY_HISTORY, []) or []
+    lineup = [lib.get(m.get("recipe_id")) or {} for m in meals]
+    result = search_recipes(query, slot_index, lineup, rules, history)
+
+    col_back, col_clear = st.columns([1, 1])
+    with col_back:
+        if st.button(f"← Back to {'propose' if target == _PENDING else 'plan'}",
+                     key="mp_swap_back_search"):
+            _go_back(target)
+    with col_clear:
+        if st.button("✕ Clear search", key="mp_swap_search_clear"):
+            st.session_state.pop(_SEARCH_KEY, None)
+            st.session_state.pop("mp_swap_search_input", None)
+            st.rerun()
+
+    if not result.candidates:
+        st.warning(f"Nothing in your library matches “{query}”. (Never-again and "
+                   f"retired recipes, and meals already in this plan, are left out.)")
+        return
+    st.caption(f"{len(result.candidates)} match{'es' if len(result.candidates) != 1 else ''} "
+               f"for “{query}” across your whole library — filters ignored.")
+    if result.note:
+        st.info(result.note)
+    st.session_state["mp_swap_shown"] = [
+        {"recipe_id": c.recipe.get("id"), "title": c.recipe.get("title"),
+         "score": c.score, "source": c.source} for c in result.candidates]
+    for cand in result.candidates:
+        _render_candidate_card(cand, slot_index, meals, pending, rules, lib, target)
 
 
 # ---------------------------------------------------------------------------
@@ -239,7 +368,7 @@ def _render_filter_bar(rules: dict, protein_disabled: bool = False):
     cuisines_all = (rules.get("cuisines") or {}).get("rotation_set") \
         or default_rules()["cuisines"]["rotation_set"]
 
-    col_cui, col_pro, col_name = st.columns(3)
+    col_cui, col_pro = st.columns(2)
     with col_cui:
         cur = st.session_state.get(_CUISINE_KEY, _ANY)
         options = [_ANY] + sorted(cuisines_all)
@@ -266,28 +395,20 @@ def _render_filter_bar(rules: dict, protein_disabled: bool = False):
             st.session_state[_PROTEIN_KEY] = choice
             st.session_state[_SEEN_KEY] = []
             st.rerun()
-    with col_name:
-        cur = st.session_state.get(_NAME_KEY, "")
-        text = st.text_input("Name search", value=cur, key="mp_swap_name_input",
-                             placeholder="e.g. katsu")
-        if text != cur:
-            st.session_state[_NAME_KEY] = text
-            st.session_state[_SEEN_KEY] = []
-            st.rerun()
 
 
-def _render_action_bar(result):
+def _render_action_bar(result, target: str):
     col_back, col_reset, col_new = st.columns([1, 1, 2])
     with col_back:
-        if st.button("← Back to propose", key="mp_swap_back"):
-            _clear_session()
-            go("mealplan_propose")
+        if st.button(f"← Back to {'propose' if target == _PENDING else 'plan'}",
+                     key="mp_swap_back"):
+            _go_back(target)
     with col_reset:
         if st.button("↻ Reset filters", key="mp_swap_reset"):
             # Clearing _INIT_KEY (and the widgets) → render re-seeds protein to
             # match the meal again.
             for k in (_CUISINE_KEY, _PROTEIN_KEY, _NAME_KEY, _SEEN_KEY, _INIT_KEY,
-                      _CUT_ONLY_KEY, *_WIDGET_KEYS):
+                      _CUT_ONLY_KEY, _SC_ONLY_KEY, *_WIDGET_KEYS):
                 st.session_state.pop(k, None)
             st.rerun()
     with col_new:
@@ -308,7 +429,7 @@ def _render_action_bar(result):
 # ---------------------------------------------------------------------------
 
 def _render_candidate_card(cand, slot_index: int, meals: list[dict], pending: dict, rules: dict,
-                           lib: dict, cut: str | None = None):
+                           lib: dict, target: str = _PENDING, cut: str | None = None):
     recipe = cand.recipe
     rid = recipe.get("id", "")
 
@@ -332,6 +453,8 @@ def _render_candidate_card(cand, slot_index: int, meals: list[dict], pending: di
                 chips_html=reason_chips(chip_items),
                 favorite=_recipe_view.is_favorite(recipe, rules),
             ))
+            if cand.warning:
+                st.caption(f"⚠ Outside your rules ({cand.warning}) — you can still pick it.")
             if cut:
                 note = _recipe_view.cut_amount_note(recipe, cut,
                                                     pending.get("protein_request"), rules)
@@ -350,7 +473,8 @@ def _render_candidate_card(cand, slot_index: int, meals: list[dict], pending: di
                 _recipe_view.open_preview(recipe, _recipe_view.compute_scale(recipe, rules))
             if st.button("Pick", type="primary", key=f"mp_swap_pick_{rid}",
                          use_container_width=True):
-                _apply_pick(rid, slot_index, meals, pending, source=cand.source, cut=cut)
+                _apply_pick(rid, slot_index, meals, pending, source=cand.source,
+                            target=target, cut=cut)
                 return
             if st.button("🚫 Never make", key=f"mp_swap_never_{rid}",
                          use_container_width=True):
@@ -371,11 +495,15 @@ def _render_candidate_card(cand, slot_index: int, meals: list[dict], pending: di
 # ---------------------------------------------------------------------------
 
 def _apply_pick(rid: str, slot_index: int, meals: list[dict], pending: dict, source: str,
-                cut: str | None = None):
+                target: str = _PENDING, cut: str | None = None):
     cuisine = st.session_state.get(_CUISINE_KEY, _ANY)
     protein = st.session_state.get(_PROTEIN_KEY, _ANY)
     name_search = st.session_state.get(_NAME_KEY, "")
-    if cut:
+    search = (st.session_state.get(_SEARCH_KEY) or "").strip()
+    if search:
+        cut = None  # search ignores the cut filter, so the pick isn't a 🎯 match
+        added_via = "search"
+    elif cut:
         added_via = "protein_target"
     elif name_search:
         added_via = "manual_search"
@@ -407,11 +535,24 @@ def _apply_pick(rid: str, slot_index: int, meals: list[dict], pending: dict, sou
         "protein_filter": None if protein == _ANY or cut else protein,
         "target_cut":     cut,
         "name_search":    name_search.strip() if name_search else "",
+        "search":         search,
+        "plan":           target,
         "source":         source,
         "added_via":      added_via,
         "alternatives_shown": shown,
         "passed_over":    passed_over,
     })
+
+    if target != _PENDING:
+        # Confirmed week: plain slot shape; the new meal hasn't been cooked.
+        meals[slot_index] = {"recipe_id": rid, "added_via": added_via}
+        pending["meals"] = meals
+        weeks.save(target, pending, meals_changed=True)
+        st.session_state["mealplan_active_flash"] = (
+            f"Swapped in {(new_recipe or {}).get('title', 'the new meal')}. "
+            f"Regenerate the grocery list if you already made one.")
+        _go_back(target)
+        return
 
     meals[slot_index] = {
         "slot":             slot_index,
@@ -437,5 +578,5 @@ def _apply_pick(rid: str, slot_index: int, meals: list[dict], pending: dict, sou
 
 def _clear_session():
     for k in (_SLOT_KEY, _CUISINE_KEY, _PROTEIN_KEY, _NAME_KEY, _SEEN_KEY, _INIT_KEY,
-              _CUT_ONLY_KEY, *_WIDGET_KEYS):
+              _CUT_ONLY_KEY, _SC_ONLY_KEY, _SEARCH_KEY, _TARGET_KEY, *_WIDGET_KEYS):
         st.session_state.pop(k, None)

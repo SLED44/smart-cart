@@ -6,16 +6,17 @@ State machine:
       lineup of N meals, save to pending_lineup KV, clear the flag.
     - Otherwise: load pending_lineup from KV.
     - Per slot: Keep / Replace (→ mealplan_swap). Whole-plan: "Give me N
-      new options" rerolls. "Confirm plan" persists current_plan, appends
-      to meal_plan_history, bumps rules state, clears pending_lineup,
-      routes to active screen.
+      new options" rerolls. "Confirm plan" persists current_plan (or
+      next_plan when the lineup was started as "Plan next week" — see
+      mealplan/weeks.py), appends to meal_plan_history, bumps rules state,
+      clears pending_lineup, routes to active screen.
 """
 
 from datetime import datetime, timezone
 
 import streamlit as st
 
-from mealplan import library
+from mealplan import library, weeks
 from mealplan.event_log import (
     EVT_PLAN_CONFIRMED,
     EVT_PLAN_PROPOSED,
@@ -56,18 +57,21 @@ def _meta_line(recipe: dict) -> str:
     return " · ".join(bits)
 
 KEY_PENDING_LINEUP = "pending_lineup"
-KEY_CURRENT_PLAN = "current_plan"
 KEY_HISTORY = "meal_plan_history"
 HISTORY_CAP = 26  # 6 months of weekly plans
 
 
 def render():
-    st.title("🍳 Plan this week")
-
     rules = load_rules()
     pending = _load_or_generate(rules)
     if pending is None:
+        st.title("🍳 Plan a week")
         return  # _load_or_generate already wrote a message + go("mealplan_home")
+    target = pending.get("target") or weeks.CURRENT
+    st.title("🍳 Plan next week" if target == weeks.NEXT else "🍳 Plan this week")
+    if target == weeks.NEXT:
+        st.caption("Confirming queues this as next week's plan; this week's plan "
+                   "stays put until you move on from the home screen.")
 
     n = int(pending.get("n") or len(pending.get("meals") or []))
     meals = pending.get("meals") or []
@@ -87,13 +91,13 @@ def render():
     with col_reroll:
         if st.button(f"🔄 Give me {n} new options",
                      use_container_width=True, key="mp_propose_reroll"):
-            _reroll(n, eff_rules, meals, include_sc, protein_req)
+            _reroll(n, eff_rules, meals, include_sc, protein_req, target)
     with col_confirm:
         all_filled = all(m.get("recipe_id") for m in meals)
         if st.button("✓ Confirm plan", type="primary",
                      disabled=not all_filled, use_container_width=True,
                      key="mp_propose_confirm"):
-            _confirm(meals, rules, include_sc)
+            _confirm(meals, rules, include_sc, target)
             return
 
     # Plan controls — adjust the size and the slow-cooker option along the way.
@@ -116,6 +120,7 @@ def render():
                                   include_sc=new_sc, protein_request=protein_req)
         if regen is not None:
             regen["include_slow_cooker"] = new_sc
+            regen["target"] = target
             kv_put(KEY_PENDING_LINEUP, regen)
         st.rerun()
     if new_n != len(meals):
@@ -174,11 +179,13 @@ def _load_or_generate(rules: dict) -> dict | None:
         include_sc = bool(st.session_state.pop("mealplan_propose_include_sc",
                                                _sc_default(rules)))
         protein_req = st.session_state.pop("mealplan_propose_protein", None)
+        target = st.session_state.pop("mealplan_propose_target", weeks.CURRENT)
         pending = _generate_pending(n, with_equipment_target(rules, "slow_cooker", include_sc),
                                     include_sc=include_sc, protein_request=protein_req)
         if pending is None:
             return None
         pending["include_slow_cooker"] = include_sc
+        pending["target"] = target
         kv_put(KEY_PENDING_LINEUP, pending)
         return pending
 
@@ -305,7 +312,7 @@ def _slot_to_dict(i: int, s: SlotResult, cut: str | None = None) -> dict:
 
 
 def _reroll(n: int, rules: dict, current_meals: list[dict], include_sc: bool = True,
-            protein_request: dict | None = None):
+            protein_request: dict | None = None, target: str = weeks.CURRENT):
     prior_ids = {m.get("recipe_id") for m in current_meals if m.get("recipe_id")}
     with st.spinner("Rerolling lineup…"):
         new_pending = _generate_pending(n, rules, exclude_ids=prior_ids, include_sc=include_sc,
@@ -319,6 +326,7 @@ def _reroll(n: int, rules: dict, current_meals: list[dict], include_sc: bool = T
                                  if m.get("recipe_id")],
         })
         new_pending["include_slow_cooker"] = include_sc
+        new_pending["target"] = target
         kv_put(KEY_PENDING_LINEUP, new_pending)
     st.rerun()
 
@@ -378,6 +386,7 @@ def _render_slot_card(slot: dict, lineup_recipes: list[dict], rules: dict, lib: 
             if st.button("Replace ⇄", key=f"mp_propose_replace_{slot['slot']}",
                          use_container_width=True):
                 st.session_state.mealplan_swap_slot_index = slot["slot"]
+                st.session_state.mealplan_swap_target = "pending"
                 go("mealplan_swap")
 
 
@@ -467,7 +476,8 @@ def _render_why_panel(meals: list[dict], rules: dict, lib: dict):
 # Confirm
 # ---------------------------------------------------------------------------
 
-def _confirm(meals: list[dict], rules: dict, include_sc: bool = True):
+def _confirm(meals: list[dict], rules: dict, include_sc: bool = True,
+             target: str = weeks.CURRENT):
     lib = library.get_all()  # one fetch; reused for recipes + telemetry titles
     recipes = []
     for m in meals:
@@ -491,7 +501,11 @@ def _confirm(meals: list[dict], rules: dict, include_sc: bool = True):
         "include_slow_cooker":       include_sc,
         "grocery_list_generated_at": None,
     }
-    kv_put(KEY_CURRENT_PLAN, plan)
+    # "Plan next week" queues behind this week's plan (if there still is one);
+    # otherwise the plan replaces this week, as before.
+    if target == weeks.NEXT:
+        target = weeks.confirm_target(weeks.load(weeks.CURRENT))
+    kv_put(weeks.key_for(target), plan)
 
     # Append to history, cap.
     history = kv_get(KEY_HISTORY, []) or []
@@ -517,7 +531,7 @@ def _confirm(meals: list[dict], rules: dict, include_sc: bool = True):
         ],
     }, week=week_number)
 
-    st.success(f"Plan confirmed for week #{week_number}. Opening this week's plan…")
+    st.session_state.mealplan_active_week = target
     go("mealplan_active")
 
 

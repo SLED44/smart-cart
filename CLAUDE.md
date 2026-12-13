@@ -255,7 +255,8 @@ Rough priority order. Pick from the top.
   have been folded into its ingredients/steps carries `notes_applied_at`; one
   with `user_notes` and no stamp (or a `last_cooked_at` newer than the stamp)
   still has pending notes. Passes: `scripts/archive/apply_cook_notes_2026_10_18.py`,
-  `..._2026_10_27.py` (naan with every Indian curry).
+  `..._2026_10_27.py` (naan with every Indian curry), `..._2026_12_13.py`
+  (pho, Greek orzo soup, chicken parm, burritos, teriyaki salmon + bean sprouts).
 - **Recipes cook in whole batches — never scaled down.** The cook pane and
   grocery list multiply by `recipe_units.batch_scale(household, servings_original)`
   = `max(1, ceil(household / servings))`. A serves-6 chili is made as a full
@@ -284,6 +285,36 @@ Rough priority order. Pick from the top.
   "International" — 13 of 69 prefs as of 2026-10-18, left as-is by decision.
   Sale suggestions are not logged anywhere (not in `run_log`). Tests:
   `python3 sale_scanner.py --test`. Added 2026-10-18.
+- **This week + next week.** `mealplan/weeks.py` owns two confirmed plans:
+  kv `current_plan` and `next_plan`. Home's "Plan next week" sets the
+  pending lineup's `target: "next"`; confirming it writes `next_plan` while
+  this week still has meals (otherwise `current_plan`). Each slot gets
+  `cooked_at` from the cook screen's Made it / Save notes (`weeks.mark_cooked`
+  — this week first, then next week) or the ✓ Cooked toggle on the plan
+  screen. **Nothing flips automatically**: once every slot is cooked, home
+  shows "Move on to next week →" (`weeks.advance()` promotes `next_plan`);
+  an early, secondary version of that button shows while meals are left.
+  Swap / add / remove on a confirmed week go through `weeks.save(...,
+  meals_changed=True)`, which nulls `grocery_list_generated_at` and rewrites
+  that week's `meal_plan_history` entry (matched on `confirmed_at`) so the
+  recently-cooked penalty sees what's really planned. Confirming next week
+  bumps `rules.state.current_week` at confirm time, same as before. Added
+  2026-12-13; tests `weeks_tests` in `mealplan/_tests.py`.
+- **Swap screen: slow-cooker slots and search.** The swap screen edits the
+  pending lineup or a confirmed week (`mealplan_swap_target` = `pending` |
+  `current` | `next`; confirmed weeks get Replace ⇄ on the plan screen).
+  Replacing a slow-cooker meal defaults to "🍲 Only slow-cooker recipes"
+  (`get_swap_candidates(equipment="slow_cooker")`, any protein, library only).
+  The 🔎 search box (`swap.search_recipes`) searches the whole library by
+  title / cuisine / protein / ingredient and ignores every filter, showing
+  hard-rule breakers (shrimp cadence, ceilings, spicy) with a warning rather
+  than hiding them; never-again, retired and in-plan recipes stay hidden.
+  It replaced the old "Name search" filter box. Picks log `added_via: "search"`.
+- **No bean sprouts — the store doesn't reliably have them.** Removed from all
+  four recipes on 2026-12-13 with a per-dish substitute (pho → napa cabbage,
+  pad thai → matchstick carrots, Thai sausage salad → red bell pepper,
+  Vietnamese beef-noodle → radishes). Don't add them back when writing or
+  importing a recipe; pick a substitute that fits the dish, not one blanket swap.
 - **Green onions/scallions are a bunch, not a count.** The parser prompt and `mealplan_active._COUNT_PORTION` both collapse "4 scallions" to 1 bunch; only an explicit "N bunches" buys more.
 - **Household sauce rule: make the easy ones, buy the fiddly ones.** When writing
   or editing a recipe, make a sauce from scratch if it's quick and uses pantry
@@ -317,4 +348,4 @@ python3 kroger_auth.py --reauth
 ```
 
 ---
-*Last update: 2026-10-14 — persistent login actually persists on Streamlit Cloud (browser-side cookie bridge; `st.context.cookies` is empty there) + Streamlit keep-alive workflow. Previous: 2026-09-28 — "use up this protein" 🎯 slot on the meal planner (cut-level matching, library only). Previous: 2026-08-22 — persistent login (`auth.py` signed cookie; sign-out in meal-planner settings) and clickable meal tiles on the meal-planner home (each meal opens straight into cooking mode). Previous: 2026-07-23 — fixed `style.css` never loading (DOMPurify dropped it over a literal `<style>` in a comment); corrected the Design-system notes that had blamed `:root` inheritance. Previous: 2026-05-16 — Claude Design system refresh (pastel stat tiles, savings hero, refreshed product cards, voice copy pass). Previous: 2026-05-15 migration from local-only → Streamlit Cloud + Supabase. Single-user household tool. Not for distribution.*
+*Last update: 2026-12-13 — next-week plan with a "Move on to next week" flip, slow-cooker-for-slow-cooker swaps, whole-library search on the swap screen; five cook notes folded in and bean sprouts replaced (`scripts/archive/apply_cook_notes_2026_12_13.py`). Previous: 2026-10-14 — persistent login actually persists on Streamlit Cloud (browser-side cookie bridge; `st.context.cookies` is empty there) + Streamlit keep-alive workflow. Previous: 2026-09-28 — "use up this protein" 🎯 slot on the meal planner (cut-level matching, library only). Previous: 2026-08-22 — persistent login (`auth.py` signed cookie; sign-out in meal-planner settings) and clickable meal tiles on the meal-planner home (each meal opens straight into cooking mode). Previous: 2026-07-23 — fixed `style.css` never loading (DOMPurify dropped it over a literal `<style>` in a comment); corrected the Design-system notes that had blamed `:root` inheritance. Previous: 2026-05-16 — Claude Design system refresh (pastel stat tiles, savings hero, refreshed product cards, voice copy pass). Previous: 2026-05-15 migration from local-only → Streamlit Cloud + Supabase. Single-user household tool. Not for distribution.*

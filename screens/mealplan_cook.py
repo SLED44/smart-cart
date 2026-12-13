@@ -9,7 +9,8 @@ or the library browser. That caller can set
 active plan.
 
 Feedback per PRD §11.2:
-    Made it      — times_cooked += 1, last_cooked_at = now()
+    Made it      — times_cooked += 1, last_cooked_at = now(), and the plan
+                   slot holding this recipe gets cooked_at (mealplan/weeks.py)
     Made changes — inline notes editor; on save replaces user_notes AND
                    bumps times_cooked + last_cooked_at (implies you cooked it)
     Never again  — two-step confirm; status=never_again, append to exclusions
@@ -22,7 +23,7 @@ from datetime import datetime, timezone
 import streamlit as st
 import streamlit.components.v1 as components
 
-from mealplan import library, step_tags
+from mealplan import library, step_tags, weeks
 from mealplan.event_log import (
     EVT_RECIPE_CHANGED,
     EVT_RECIPE_COOKED,
@@ -250,6 +251,7 @@ def _render_action_buttons(rid: str, recipe: dict, rules: dict):
         if st.button("✓ Made it", type="primary",
                      use_container_width=True, key="cook_made"):
             library.record_cooked(rid)
+            weeks.mark_cooked(rid)  # ticks the plan slot toward "week complete"
             log_event(EVT_RECIPE_COOKED, {
                 "recipe_id":         rid,
                 "title":             recipe.get("title", ""),
@@ -295,6 +297,7 @@ def _render_notes_editor(rid: str, recipe: dict):
                      key="cook_notes_save"):
             prior_notes = recipe.get("user_notes", "")
             library.record_cooked(rid, notes=new_notes)
+            weeks.mark_cooked(rid)
             log_event(EVT_RECIPE_CHANGED, {
                 "recipe_id":         rid,
                 "title":             recipe.get("title", ""),

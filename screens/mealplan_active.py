@@ -1,20 +1,22 @@
 """
-Active plan screen — this week's confirmed lineup.
+Active plan screen — a confirmed week's lineup (this week or next week).
 
-Shows N meals from ``current_plan`` as tappable cards. Tapping opens the
-cooking view (Phase 7 — currently stubbed). "Generate grocery list" runs
-the aggregator and hands off to SmartCart's preview screen (Phase 8).
+Shows the meals from ``current_plan`` (or ``next_plan`` when
+``session_state.mealplan_active_week == "next"``) as cards. Each card opens
+cooking mode, toggles cooked ✓, or Replaces the meal via the swap screen.
+"Generate grocery list" runs the aggregator for the week on screen and hands
+off to SmartCart. Plan storage lives in mealplan/weeks.py.
 """
 
 from datetime import datetime, timezone
 
 import streamlit as st
 
-from mealplan import grocery, library
+from mealplan import grocery, library, weeks
 from mealplan.event_log import EVT_GROCERY_GENERATED, log_event
 from mealplan.planner import extend_lineup
 from mealplan.rules import load_rules, with_equipment_target
-from supabase_kv import kv_get, kv_put
+from supabase_kv import kv_get
 
 from screens._shared import clear_review_widget_state, go
 from screens import _recipe_view
@@ -24,7 +26,8 @@ from recipe_units import format_minutes
 
 _log = get_logger(__name__)
 
-KEY_CURRENT_PLAN = "current_plan"
+_WEEK_KEY = "mealplan_active_week"
+_WEEK_LABEL = {weeks.CURRENT: "This week", weeks.NEXT: "Next week"}
 
 
 def _meta_line(recipe: dict) -> str:
@@ -40,8 +43,15 @@ def _meta_line(recipe: dict) -> str:
 
 
 def render():
-    plan = kv_get(KEY_CURRENT_PLAN, None)
-    if not plan or not plan.get("meals"):
+    week = st.session_state.get(_WEEK_KEY) or weeks.CURRENT
+    current, nxt = weeks.load(weeks.CURRENT), weeks.load(weeks.NEXT)
+    if week == weeks.NEXT and not nxt:
+        week = weeks.CURRENT
+    if week == weeks.CURRENT and not current and nxt:
+        week = weeks.NEXT
+    st.session_state[_WEEK_KEY] = week
+    plan = nxt if week == weeks.NEXT else current
+    if not plan:
         st.title("📅 No active plan")
         st.caption("You haven't confirmed a plan yet. Build one from the meal-planner home.")
         if st.button("← Back to meal-planner home", key="mp_active_back_empty"):
@@ -55,9 +65,22 @@ def render():
     if flash:
         st.success(flash)
 
-    st.title("📅 This week's plan")
+    if current and nxt:
+        # Keyed by the week shown so it re-seeds when the week changes from
+        # elsewhere (a swap returning here, the home screen's Open buttons).
+        picked = st.radio(
+            "Week", [weeks.CURRENT, weeks.NEXT],
+            index=0 if week == weeks.CURRENT else 1, horizontal=True,
+            format_func=_WEEK_LABEL.get, key=f"mp_active_week_pick_{week}",
+            label_visibility="collapsed")
+        if picked != week:
+            st.session_state[_WEEK_KEY] = picked
+            st.rerun()
+
+    done, total = weeks.progress(plan)
+    st.title("📅 Next week's plan" if week == weeks.NEXT else "📅 This week's plan")
     st.caption(
-        f"Week #{plan.get('week_number','?')} · "
+        f"Week #{plan.get('week_number','?')} · {done} of {total} cooked · "
         f"confirmed {plan.get('confirmed_at','')[:10] if plan.get('confirmed_at') else ''}"
         + (f" · grocery list generated {plan['grocery_list_generated_at'][:10]}"
            if plan.get('grocery_list_generated_at') else "")
@@ -69,36 +92,39 @@ def render():
             go("mealplan_home")
     with col_replan:
         if st.button("🔄 Plan new (replaces this)",
-                     use_container_width=True, key="mp_active_replan"):
+                     use_container_width=True, key="mp_active_replan",
+                     help=("Re-plans next week" if week == weeks.NEXT
+                           else "Throws away this week's plan and plans a new one")):
             # Carry the current meal count + slow-cooker choice so the new plan
             # starts from the same settings (adjustable on the propose screen).
             st.session_state.mealplan_propose_n = len(plan.get("meals") or []) or 5
             if "include_slow_cooker" in plan:
                 st.session_state.mealplan_propose_include_sc = bool(plan["include_slow_cooker"])
+            st.session_state.mealplan_propose_target = week
             st.session_state.mealplan_propose_fresh = True
             go("mealplan_propose")
     with col_grocery:
         if st.button("🛒 Generate grocery list →",
                      type="primary", use_container_width=True,
                      key="mp_active_grocery"):
-            _grocery_overlay(plan)
+            _grocery_overlay(plan, week)
 
     st.divider()
 
     meals = plan.get("meals") or []
     rules = load_rules()  # one fetch; reused by every card (favorite + scaling)
     for i, slot in enumerate(meals):
-        _render_meal_card(i, slot, rules, plan, can_remove=len(meals) > 1)
+        _render_meal_card(i, slot, rules, plan, week, can_remove=len(meals) > 1)
 
     # Pivot the plan size after confirming — add a fitting meal if the week
     # got busier, remove one if plans changed. Both mark the grocery list stale.
     if st.button("➕ Add a meal", key="mp_active_add_meal"):
-        _add_meal(plan)
+        _add_meal(plan, week)
         st.rerun()
 
 
 @st.dialog("🛒 Grocery list")
-def _grocery_overlay(plan: dict):
+def _grocery_overlay(plan: dict, week: str):
     """Preview the merged grocery list before handing it to SmartCart
     (handoff §6 grocery overlay). Two-column item list; ingredients used in
     more than one recipe get an "N recipes" chip. Footer: Close + Hand off."""
@@ -145,7 +171,7 @@ def _grocery_overlay(plan: dict):
         if st.button(go_label, type="primary",
                      use_container_width=True, key="mp_groc_handoff"):
             full = items + [grocery.addon_to_item(a) for a in selected_addons]
-            _hand_off_to_smartcart(plan, items=full)
+            _hand_off_to_smartcart(plan, week, items=full)
 
 
 def _render_addon_picker(addons: list[dict]) -> list[dict]:
@@ -193,7 +219,7 @@ def _grocery_line(it: dict) -> str:
             f'<span style="color:#2e9e54;">•</span> {label}{chip}</div>')
 
 
-def _hand_off_to_smartcart(plan: dict, items: list[dict] | None = None):
+def _hand_off_to_smartcart(plan: dict, week: str, items: list[dict] | None = None):
     """Populate parsed_result from the aggregated grocery items and route to
     the main grocery page. Accepts pre-aggregated `items` (from the grocery
     overlay) to avoid a second aggregation pass; aggregates itself otherwise."""
@@ -244,7 +270,7 @@ def _hand_off_to_smartcart(plan: dict, items: list[dict] | None = None):
 
     # Stamp plan so the home screen / metric knows when grocery was generated.
     plan["grocery_list_generated_at"] = datetime.now(timezone.utc).isoformat()
-    kv_put(KEY_CURRENT_PLAN, plan)
+    weeks.save(week, plan)
 
     log_event(EVT_GROCERY_GENERATED, {
         "plan_week_number": plan.get("week_number"),
@@ -314,7 +340,7 @@ def _items_to_text(items: list[dict]) -> str:
 KEY_HISTORY = "meal_plan_history"
 
 
-def _add_meal(plan: dict):
+def _add_meal(plan: dict, week: str):
     """Append one fitting recipe to the confirmed plan (extends without
     disturbing existing picks). Marks the grocery list stale."""
     rules = load_rules()
@@ -338,30 +364,30 @@ def _add_meal(plan: dict):
         return
     sr = extra[0]
     meals.append({"recipe_id": sr.recipe.get("id"), "added_via": "manual_add"})
-    _save_plan_edit(plan, meals, f"Added {sr.recipe.get('title','a meal')}.")
+    _save_plan_edit(plan, week, meals, f"Added {sr.recipe.get('title','a meal')}.")
 
 
-def _remove_meal(plan: dict, i: int):
+def _remove_meal(plan: dict, week: str, i: int):
     """Drop slot ``i`` from the confirmed plan. Marks the grocery list stale."""
     meals = plan.get("meals") or []
     if not (0 <= i < len(meals)):
         return
     removed = library.get(meals[i].get("recipe_id")) if meals[i].get("recipe_id") else None
     meals.pop(i)
-    _save_plan_edit(plan, meals,
+    _save_plan_edit(plan, week, meals,
                     f"Removed {(removed or {}).get('title','a meal')} from the plan.")
 
 
-def _save_plan_edit(plan: dict, meals: list[dict], flash: str):
+def _save_plan_edit(plan: dict, week: str, meals: list[dict], flash: str):
     plan["meals"] = meals
-    plan["updated_at"] = datetime.now(timezone.utc).isoformat()
-    # The meal set changed → any previously generated grocery list is stale.
-    plan["grocery_list_generated_at"] = None
-    kv_put(KEY_CURRENT_PLAN, plan)
+    # The meal set changed → any previously generated grocery list is stale,
+    # and the history entry should list what's actually planned.
+    weeks.save(week, plan, meals_changed=True)
     st.session_state["mealplan_active_flash"] = flash
 
 
-def _render_meal_card(i: int, slot: dict, rules: dict, plan: dict, can_remove: bool = True):
+def _render_meal_card(i: int, slot: dict, rules: dict, plan: dict, week: str,
+                      can_remove: bool = True):
     rid = slot.get("recipe_id")
     recipe = library.get(rid) if rid else None
 
@@ -371,6 +397,8 @@ def _render_meal_card(i: int, slot: dict, rules: dict, plan: dict, can_remove: b
             if recipe:
                 # Note chips: rating · cooked count · how it got here.
                 chips = []
+                if slot.get("cooked_at"):
+                    chips.append(("✓ Cooked", "green"))
                 if recipe.get("rating"):
                     chips.append((_recipe_view.star_str(recipe["rating"]), "amber"))
                 if recipe.get("times_cooked"):
@@ -400,8 +428,21 @@ def _render_meal_card(i: int, slot: dict, rules: dict, plan: dict, can_remove: b
                                     use_container_width=True):
                 _recipe_view.open_preview(
                     recipe, _recipe_view.compute_scale(recipe, rules))
+            cooked = bool(slot.get("cooked_at"))
+            if st.button("↺ Not cooked" if cooked else "✓ Cooked",
+                         key=f"mp_active_cooked_{i}", use_container_width=True,
+                         help=("Undo — mark this meal not cooked yet" if cooked else
+                               "Mark cooked without opening it (Made it in cooking "
+                               "mode does this too)")):
+                weeks.set_cooked(week, i, not cooked)
+                st.rerun()
+            if st.button("Replace ⇄", key=f"mp_active_replace_{i}",
+                         use_container_width=True):
+                st.session_state.mealplan_swap_slot_index = i
+                st.session_state.mealplan_swap_target = week
+                go("mealplan_swap")
             if st.button("✕ Remove", key=f"mp_active_remove_{i}",
                          use_container_width=True, disabled=not can_remove,
                          help=None if can_remove else "A plan needs at least one meal"):
-                _remove_meal(plan, i)
+                _remove_meal(plan, week, i)
                 st.rerun()

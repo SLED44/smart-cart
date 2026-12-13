@@ -191,7 +191,7 @@ def hero_tile_card(recipe: dict, fallback_title: str = "", size: int = 60) -> st
     )
 
 
-def plan_hero_header(*, tone: Literal["green", "amber"], heading: str,
+def plan_hero_header(*, tone: Literal["green", "amber", "sky"], heading: str,
                      pill_text: str, meta_right: str = "") -> str:
     """Heading + status pill + week/date line for the home-screen plan hero.
 
@@ -204,6 +204,7 @@ def plan_hero_header(*, tone: Literal["green", "amber"], heading: str,
     pill_bg, pill_bd, pill_fg = {
         "green": ("oklch(97% 0.03 150)", "oklch(87% 0.11 150)", P["green_900"]),
         "amber": (P["amber_50"], P["amber_300"], "#7a5300"),
+        "sky":   ("#dceaf5", "oklch(85% 0.08 220)", "#2f6f9e"),
     }[tone]
     pill = (
         f'<span style="font-size:12px; font-weight:600; color:{pill_fg}; '

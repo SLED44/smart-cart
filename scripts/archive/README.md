@@ -8,3 +8,7 @@ for the plan they implemented.
 
 Do not re-run: they would overwrite recipes that have since been edited in the
 live library.
+
+Cook-note passes (`apply_cook_notes_YYYY_MM_DD.py`) fold "Made it with changes"
+notes into their recipes and stamp `notes_applied_at`; the 2026-12-13 pass also
+replaced bean sprouts in every recipe. Each takes a backup before writing.
