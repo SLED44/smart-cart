@@ -180,7 +180,7 @@ WAVE = [
         ),
     ),
     _recipe(
-        "gen_sc_beef_birria", "Slow-Cooker Beef Birria with Consommé", "mexican", "beef", ["bread"],
+        "gen_sc_beef_birria", "Slow-Cooker Beef Birria with Consommé", "mexican", "beef", ["tortilla"],
         ["slow_cooker", "blender", "sheet_pan", "skillet"], 30, 480, 6,
         [
             _i("beef chuck roast", 3, "lb", "Meat", "Birria", "3 lb boneless beef chuck roast, cut into 3-inch chunks"),
@@ -347,7 +347,7 @@ WAVE = [
         ),
     ),
     _recipe(
-        "gen_chicken_chilaquiles", "Chicken Chilaquiles Verdes with Fried Eggs", "mexican", "chicken", ["bread"],
+        "gen_chicken_chilaquiles", "Chicken Chilaquiles Verdes with Fried Eggs", "mexican", "chicken", ["tortilla"],
         ["skillet", "stovetop"], 10, 25, 4,
         [
             _i("rotisserie chicken", 1, "count", "Meat", "Chilaquiles", "1 rotisserie chicken, meat shredded (about 3 cups)"),
@@ -375,7 +375,7 @@ WAVE = [
         ),
     ),
     _recipe(
-        "gen_air_fryer_chicken_flautas", "Air-Fryer Chicken Flautas with Charred Corn & Black Beans", "mexican", "chicken", ["bread"],
+        "gen_air_fryer_chicken_flautas", "Air-Fryer Chicken Flautas with Charred Corn & Black Beans", "mexican", "chicken", ["tortilla"],
         ["air_fryer", "skillet", "stovetop"], 25, 25, 4,
         [
             _i("rotisserie chicken", 1, "count", "Meat", "Flautas", "1 rotisserie chicken, meat shredded (about 3 cups)"),

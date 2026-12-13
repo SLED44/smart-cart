@@ -18,3 +18,7 @@ Wave 6 (2026-12-13, `wave6a/b/c_recipes.py`) added 34 new recipes: 13 Mexican,
 rated well. They were added through the Supabase SQL connector with an
 add-only merge (`value || new`, guarded so no existing ID is touched). The
 library before the merge is in kv `recipe_library_backup_20261213_wave6`.
+`wave6d_enchiladas.py` (same day) added two enchilada recipes after the
+household said they love enchiladas. The same pass retagged 14 tortilla
+recipes from `bread` to the new `tortilla` carb. Backup:
+`recipe_library_backup_20261213_wave6d`.

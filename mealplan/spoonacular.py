@@ -299,8 +299,11 @@ _CARB_RULES: list[tuple[str, tuple[str, ...]]] = [
                 "gnocchi", "orzo", "soba", "udon", "vermicelli",
                 "rice noodle", "rice vermicelli")),
     ("rice",   ("rice", "basmati", "jasmine", "arborio", "paella")),
+    # Before bread: tortillas are their own carb (tacos shouldn't use up
+    # the burger/sandwich bread cap).
+    ("tortilla", ("tortilla", "taco shell", "tostada")),
     ("bread",  ("bread", "bun", "baguette", "ciabatta", "focaccia",
-                "naan", "pita", "tortilla", "flatbread", "roll", "burger bun")),
+                "naan", "pita", "flatbread", "roll", "burger bun")),
     ("grain",  ("quinoa", "couscous", "barley", "farro", "bulgur", "oat",
                 "polenta")),
     ("potato", ("potato", "fingerling", "yukon", "russet")),

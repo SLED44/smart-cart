@@ -62,7 +62,7 @@ SCHEMA_BLOCK = '''{
 
 # Allowed values surfaced to the user so the prompt template is self-contained.
 _PROTEINS = ("beef", "pork", "chicken", "turkey", "fish", "lamb", "shrimp", "plant")
-_CARBS = ("rice", "pasta", "bread", "grain", "potato", "salad")
+_CARBS = ("rice", "pasta", "bread", "tortilla", "grain", "potato", "salad")
 
 CLAUDE_PROMPT_TEMPLATE = '''Convert this recipe to the SmartCart Meal Planner JSON schema.
 
@@ -83,7 +83,8 @@ CLAUDE_PROMPT_TEMPLATE = '''Convert this recipe to the SmartCart Meal Planner JS
   korean, vietnamese, thai, chinese, mediterranean, greek, middle_eastern,
   moroccan, indian (or add a new one if needed)
 - `proteins` — pick from: {PROTEINS}. Use "plant" for tofu/legumes/tempeh.
-- `carbs` — pick from: {CARBS}
+- `carbs` — pick from: {CARBS}. Tacos, burritos, quesadillas, enchiladas
+  and chilaquiles are "tortilla", not "bread".
 - `equipment` — lowercase_with_underscores (e.g. air_fryer, sheet_pan,
   dutch_oven, instant_pot, skillet, stovetop, oven, grill, slow_cooker)
 - `ingredients[].amount` — number (decimal OK). `unit` — "lb", "oz", "g",
