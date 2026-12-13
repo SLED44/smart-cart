@@ -78,7 +78,6 @@ KEY_HISTORY = "meal_plan_history"
 _SLOT_KEY = "mealplan_swap_slot_index"
 _CUISINE_KEY = "mealplan_swap_cuisine"
 _PROTEIN_KEY = "mealplan_swap_protein"
-_NAME_KEY = "mealplan_swap_name_search"
 _SEEN_KEY = "mealplan_swap_seen_ids"
 _INIT_KEY = "mealplan_swap_initialized_for"  # slot the filters were seeded for
 _CUT_ONLY_KEY = "mealplan_swap_cut_only"     # 🎯 slot: restrict to its cut
@@ -90,7 +89,7 @@ _SLOW_COOKER = "slow_cooker"
 
 # Selectbox/text widget keys — cleared between slots so the seeded protein
 # isn't shadowed by a value the widget persisted from a previous slot.
-_WIDGET_KEYS = ("mp_swap_cui_input", "mp_swap_pro_input", "mp_swap_name_input",
+_WIDGET_KEYS = ("mp_swap_cui_input", "mp_swap_pro_input",
                 "mp_swap_cut_only_input", "mp_swap_sc_only_input", "mp_swap_search_input")
 
 _ANY = "any"
@@ -218,8 +217,6 @@ def render():
 
     cuisine = st.session_state.get(_CUISINE_KEY, _ANY)
     protein = st.session_state.get(_PROTEIN_KEY, _ANY)
-    name_search = st.session_state.get(_NAME_KEY, "")
-
     if cut:
         have = (protein_req or {}).get("text") or cut
         st.caption(f"Using up **{have}** — showing only {cut} recipes from your "
@@ -233,7 +230,7 @@ def render():
 
     cuisine_arg = None if cuisine == _ANY else cuisine
     protein_arg = None if protein == _ANY else protein
-    name_arg = name_search.strip() or None
+    name_arg = None  # name lookup lives in the 🔎 search box now
     seen_ids = set(st.session_state.get(_SEEN_KEY, []))
 
     current_lineup = []
@@ -407,7 +404,7 @@ def _render_action_bar(result, target: str):
         if st.button("↻ Reset filters", key="mp_swap_reset"):
             # Clearing _INIT_KEY (and the widgets) → render re-seeds protein to
             # match the meal again.
-            for k in (_CUISINE_KEY, _PROTEIN_KEY, _NAME_KEY, _SEEN_KEY, _INIT_KEY,
+            for k in (_CUISINE_KEY, _PROTEIN_KEY, _SEEN_KEY, _INIT_KEY,
                       _CUT_ONLY_KEY, _SC_ONLY_KEY, *_WIDGET_KEYS):
                 st.session_state.pop(k, None)
             st.rerun()
@@ -498,15 +495,12 @@ def _apply_pick(rid: str, slot_index: int, meals: list[dict], pending: dict, sou
                 target: str = _PENDING, cut: str | None = None):
     cuisine = st.session_state.get(_CUISINE_KEY, _ANY)
     protein = st.session_state.get(_PROTEIN_KEY, _ANY)
-    name_search = st.session_state.get(_NAME_KEY, "")
     search = (st.session_state.get(_SEARCH_KEY) or "").strip()
     if search:
         cut = None  # search ignores the cut filter, so the pick isn't a 🎯 match
         added_via = "search"
     elif cut:
         added_via = "protein_target"
-    elif name_search:
-        added_via = "manual_search"
     elif cuisine != _ANY or protein != _ANY:
         added_via = "swap_filtered"
     else:
@@ -534,7 +528,6 @@ def _apply_pick(rid: str, slot_index: int, meals: list[dict], pending: dict, sou
         "cuisine_filter": None if cuisine == _ANY else cuisine,
         "protein_filter": None if protein == _ANY or cut else protein,
         "target_cut":     cut,
-        "name_search":    name_search.strip() if name_search else "",
         "search":         search,
         "plan":           target,
         "source":         source,
@@ -577,6 +570,6 @@ def _apply_pick(rid: str, slot_index: int, meals: list[dict], pending: dict, sou
 
 
 def _clear_session():
-    for k in (_SLOT_KEY, _CUISINE_KEY, _PROTEIN_KEY, _NAME_KEY, _SEEN_KEY, _INIT_KEY,
+    for k in (_SLOT_KEY, _CUISINE_KEY, _PROTEIN_KEY, _SEEN_KEY, _INIT_KEY,
               _CUT_ONLY_KEY, _SC_ONLY_KEY, _SEARCH_KEY, _TARGET_KEY, *_WIDGET_KEYS):
         st.session_state.pop(k, None)

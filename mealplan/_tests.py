@@ -1347,6 +1347,15 @@ def weeks_tests(t: "_T") -> None:
             assert wk.mark_cooked("c") == wk.NEXT, "cooking next week's meal early counts"
             assert wk.mark_cooked("zzz") is None
 
+        @t.case("re-logging a meal cooked this week leaves next week's copy alone")
+        def _():
+            store.clear()
+            store["current_plan"] = plan(["a"], "t1")
+            store["next_plan"] = plan(["a"], "t2")
+            wk.mark_cooked("a")
+            assert wk.mark_cooked("a") == wk.CURRENT
+            assert wk.progress(wk.load(wk.NEXT)) == (0, 1)
+
         @t.case("a recipe twice in a week ticks one slot per Made it")
         def _():
             store.clear()

@@ -107,11 +107,16 @@ def mark_cooked(recipe_id: str) -> str | None:
     Returns the week it landed in, or None if neither plan has it."""
     for week in (CURRENT, NEXT):
         plan = load(week)
+        in_plan = any(m.get("recipe_id") == recipe_id for m in (plan or {}).get("meals") or [])
+        if not in_plan:
+            continue
         i = find_uncooked(plan, recipe_id)
         if i is not None:
             plan["meals"][i]["cooked_at"] = _now_iso()
             save(week, plan)
-            return week
+        # A second Made it / notes save on a meal this week already ticked
+        # stays here — it must not tick next week's copy of the same recipe.
+        return week
     return None
 
 
