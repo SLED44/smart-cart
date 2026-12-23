@@ -1,0 +1,17 @@
+# Only for the chat connector (mcp_server/) deployed on Vercel.
+# The Streamlit app keeps using requirements.txt: Streamlit Community Cloud
+# reads requirements.txt before pyproject.toml, and .vercelignore keeps
+# requirements.txt (and the Streamlit screens) out of the Vercel build, so
+# each host installs only what it runs.
+[project]
+name = "smartcart-mcp"
+version = "0.1.0"
+requires-python = ">=3.12"
+dependencies = [
+    "mcp>=1.20,<2",
+    "requests>=2.31.0",
+    "python-dotenv>=1.0.0",
+]
+
+[tool.vercel]
+entrypoint = "mcp_server.app:app"

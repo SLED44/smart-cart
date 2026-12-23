@@ -30,6 +30,19 @@ Single-user Streamlit app that turns a freeform grocery list into a Kroger (City
 | `sc_design.py` | Design-system helpers — return HTML strings for stat tiles, savings hero, product cards, badges. Render with `st.html()`, NOT `st.markdown()`. |
 | `style.css` | Full design-system CSS. Loaded once at startup. See Design-system notes below. |
 | `.streamlit/config.toml` | Streamlit native-widget theme (primary green for buttons, sliders). |
+| `mcp_server/` | Chat connector for Claude/ChatGPT (Vercel). See "Chat connector (MCP)" below. |
+
+## Chat connector (MCP) — Dec 2026
+`mcp_server/` is a second front door to the meal planner: an MCP server that
+Claude and ChatGPT both add as a custom connector, so the household can plan
+the week, swap meals, view recipes, add brand-new recipes and get the grocery
+list from a chat. It runs on Vercel (not Streamlit Cloud, which can't serve
+an API route) and reads/writes the same kv keys as the app. Every tool is a
+thin adapter over `mealplan/`; the Confirm-plan writes live in
+`mealplan/plan_ops.py` and the recipe validator + standardizer in
+`mealplan/recipe_schema.py`, both shared with the screens. One private link per
+person (`SMARTCART_MCP_USERS`), one shared household plan. Setup, security and
+tool list: `mcp_server/README.md`. Tests: `python3 -m mcp_server._tests`.
 
 ## How to update
 1. Edit files locally.
