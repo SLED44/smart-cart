@@ -34,3 +34,8 @@ jobs:
 
       - name: Run sale-scanner tests
         run: python3 sale_scanner.py --test
+
+      - name: Run chat-connector tests
+        run: |
+          pip install "mcp>=1.20,<2" uvicorn httpx
+          python3 -m mcp_server._tests

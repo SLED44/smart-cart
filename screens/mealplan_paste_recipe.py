@@ -12,6 +12,7 @@ import json
 import streamlit as st
 
 from mealplan import library
+from mealplan.recipe_schema import CARBS, PROTEINS, validate_recipe
 from mealplan.rules import load_rules, save_rules
 
 from screens._shared import go
@@ -61,8 +62,8 @@ SCHEMA_BLOCK = '''{
 }'''
 
 # Allowed values surfaced to the user so the prompt template is self-contained.
-_PROTEINS = ("beef", "pork", "chicken", "turkey", "fish", "lamb", "shrimp", "plant")
-_CARBS = ("rice", "pasta", "bread", "tortilla", "grain", "potato", "salad")
+_PROTEINS = PROTEINS
+_CARBS = CARBS
 
 CLAUDE_PROMPT_TEMPLATE = '''Convert this recipe to the SmartCart Meal Planner JSON schema.
 
@@ -217,60 +218,8 @@ def _validate_and_stash(raw: str):
 
 
 def _validate_recipe(r: dict) -> list[str]:
-    errs: list[str] = []
-    if not isinstance(r, dict):
-        return ["Top-level value must be a JSON object."]
-    if not r.get("title") or not isinstance(r["title"], str):
-        errs.append("`title` is required (non-empty string).")
-    if not isinstance(r.get("servings_original"), int) or r["servings_original"] < 1:
-        errs.append("`servings_original` must be a positive integer.")
-    if not isinstance(r.get("ready_in_minutes"), int) or r["ready_in_minutes"] < 0:
-        errs.append("`ready_in_minutes` must be a non-negative integer.")
-    for k in ("cuisines", "proteins", "carbs", "dish_types", "diet_tags", "equipment"):
-        v = r.get(k)
-        if v is not None and (not isinstance(v, list) or
-                              not all(isinstance(x, str) for x in v)):
-            errs.append(f"`{k}` must be an array of strings.")
-    for p in (r.get("proteins") or []):
-        if p not in _PROTEINS:
-            errs.append(f"`proteins` contains unknown value {p!r}; must be one of {_PROTEINS}.")
-    for c in (r.get("carbs") or []):
-        if c not in _CARBS:
-            errs.append(f"`carbs` contains unknown value {c!r}; must be one of {_CARBS}.")
-
-    ings = r.get("ingredients")
-    if not isinstance(ings, list) or not ings:
-        errs.append("`ingredients` must be a non-empty array.")
-    else:
-        for i, ing in enumerate(ings):
-            if not isinstance(ing, dict):
-                errs.append(f"`ingredients[{i}]` must be an object.")
-                continue
-            if not ing.get("name"):
-                errs.append(f"`ingredients[{i}].name` is required.")
-            amt = ing.get("amount")
-            if not isinstance(amt, (int, float)) or amt < 0:
-                errs.append(f"`ingredients[{i}].amount` must be a non-negative number.")
-            if not isinstance(ing.get("unit", ""), str):
-                errs.append(f"`ingredients[{i}].unit` must be a string (use \"\" for none).")
-            if not isinstance(ing.get("aisle", ""), str):
-                errs.append(f"`ingredients[{i}].aisle` must be a string.")
-            if not isinstance(ing.get("group", ""), str):
-                errs.append(f"`ingredients[{i}].group` must be a string (use \"\" for ungrouped).")
-
-    steps = r.get("instructions")
-    if not isinstance(steps, list) or not steps:
-        errs.append("`instructions` must be a non-empty array.")
-    else:
-        for i, s in enumerate(steps):
-            if not isinstance(s, dict):
-                errs.append(f"`instructions[{i}]` must be an object.")
-                continue
-            if not isinstance(s.get("step_number"), int):
-                errs.append(f"`instructions[{i}].step_number` must be an integer.")
-            if not s.get("text"):
-                errs.append(f"`instructions[{i}].text` is required.")
-    return errs
+    # Shared with the chat connector (mcp_server) — one validator, one schema.
+    return validate_recipe(r)
 
 
 # ---------------------------------------------------------------------------

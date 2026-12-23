@@ -37,6 +37,7 @@ from mealplan.rules import (
     save_rules,
     with_equipment_target,
 )
+from mealplan.plan_ops import MissingRecipeError, confirm_lineup
 from supabase_kv import kv_delete, kv_get, kv_put
 
 from screens._shared import go
@@ -478,59 +479,12 @@ def _render_why_panel(meals: list[dict], rules: dict, lib: dict):
 
 def _confirm(meals: list[dict], rules: dict, include_sc: bool = True,
              target: str = weeks.CURRENT):
-    lib = library.get_all()  # one fetch; reused for recipes + telemetry titles
-    recipes = []
-    for m in meals:
-        r = lib.get(m.get("recipe_id")) if m.get("recipe_id") else None
-        if r:
-            recipes.append(r)
-    if len(recipes) != len(meals):
+    # The writes live in mealplan/plan_ops.py, shared with the chat connector.
+    try:
+        target, _plan = confirm_lineup(meals, rules, include_sc, target)
+    except MissingRecipeError:
         st.error("Some slots reference missing recipes. Fix and retry.")
         return
-
-    week_number = int(((rules.get("state") or {}).get("current_week")) or 1)
-    confirmed_at = _now_iso()
-
-    plan = {
-        "week_number":              week_number,
-        "confirmed_at":             confirmed_at,
-        "meals": [
-            {"recipe_id": m["recipe_id"], "added_via": m.get("added_via", "proposal")}
-            for m in meals
-        ],
-        "include_slow_cooker":       include_sc,
-        "grocery_list_generated_at": None,
-    }
-    # "Plan next week" queues behind this week's plan (if there still is one);
-    # otherwise the plan replaces this week, as before.
-    if target == weeks.NEXT:
-        target = weeks.confirm_target(weeks.load(weeks.CURRENT))
-    kv_put(weeks.key_for(target), plan)
-
-    # Append to history, cap.
-    history = kv_get(KEY_HISTORY, []) or []
-    history.append(plan)
-    history = history[-HISTORY_CAP:]
-    kv_put(KEY_HISTORY, history)
-
-    # Bump rules state + save.
-    new_rules = bump_state_after_confirm(rules, recipes)
-    save_rules(new_rules)
-
-    kv_delete(KEY_PENDING_LINEUP)
-
-    # Telemetry — record the confirmed final lineup. summarize_for_dietitian
-    # correlates this with the most-recent plan_proposed by week.
-    log_event(EVT_PLAN_CONFIRMED, {
-        "week_number": week_number,
-        "meals": [
-            {"recipe_id": m["recipe_id"],
-             "title":     (lib.get(m["recipe_id"]) or {}).get("title", ""),
-             "added_via": m.get("added_via", "proposal")}
-            for m in meals
-        ],
-    }, week=week_number)
-
     st.session_state.mealplan_active_week = target
     go("mealplan_active")
 

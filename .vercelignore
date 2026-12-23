@@ -1,0 +1,13 @@
+# The Vercel project serves only the chat connector (mcp_server/). Leave the
+# Streamlit app, its dependency list and dev files out of that build.
+requirements.txt
+main.py
+screens/
+scripts/
+.streamlit/
+style.css
+sc_design.py
+*.md
+recipe_example.txt
+mcp_server/_tests.py
+.github/
